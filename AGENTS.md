@@ -31,3 +31,10 @@
 - 禁止：蓝紫渐变、超大圆角、满屏毛玻璃、机械动效、Emoji 滥用、缺失边缘状态。
 - 工具栈：shadcn/ui + Radix + Lucide + Motion + Sonner + Emil Skills + Taste Skill / Floating UI / Fontsource 等。
 - 要求：统一字体/配色/间距/圆角/图标；补齐加载中、空状态、报错、禁用等边缘状态；打磨按钮反馈、滚动手感、页面转场；手机/平板/桌面三端布局全覆盖；条件允许时用 Playwright 实际截图自查；不改业务逻辑、不过度设计。
+
+## 5. 本仓库约定
+
+- `skills/<场景>/<name>/SKILL.md`：一个 skill 一个目录；frontmatter 必填 `name`、`description`；名称全局唯一。
+- `agents/<name>.md`：一个 agent 一个文件；frontmatter 必填 `name`、`description`、`systemPrompt`（正文即 system prompt），可选 `tools`、`skills`。
+- 新增内容归入现有场景；确需新场景时在 `README.md` 的场景表补一行。
+- 不提交任何密钥、token、账号配置（`config.yml`/`models.yml` 中的凭据不入库）。
