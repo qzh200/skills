@@ -1,76 +1,62 @@
 ---
 name: chinese-docx-report-omml
-description: "Build or verify a Chinese Word (docx) report with python-docx: native OMML equations, print-sized matplotlib figures, MyGo UI board screenshots, cached TOC field, and LibreOffice PDF layout check."
+description: 用 python-docx 生成/校验中文 Word 报告（大作业/实验报告）：原生 OMML 公式、打印尺寸 matplotlib 图、缓存目录域与 LibreOffice PDF 版式检查。
 ---
 
-Generate edit-friendly Chinese academic reports (大作业/实验报告) as .docx.
+# 中文 DOCX 报告（python-docx + OMML + 渲染校验）
 
-## Setup
-- Use the repo venv Python. Check for `python-docx`; install with pip if missing.
-- CJK figures: `matplotlib.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei"]`, `axes.unicode_minus = False`.
-- Do NOT rely on pandoc (often absent). python-docx gives full control.
-- LibreOffice is installed at `C:/Program Files/LibreOffice/program/soffice.exe`; use it for full-document rendering (`--headless --convert-to pdf --outdir <dir> <docx>`). Aspose.Words evaluation truncates around 10 pages and ignores Chinese kinsoku — only use it for short probes.
+适用：需要可编辑公式、规范三线表、编号图表、静态目录的中文报告 `.docx`。不依赖 pandoc；python-docx 直接构建并保留可编辑性。
 
-## Pagination / typography
-- A4: `Cm(21.0) x Cm(29.7)`, margins `Cm(2.54)` top/bottom, `Cm(3.18)` left/right → text width **14.64 cm**.
-- Normal: 宋体 (eastAsia) + Times New Roman, 12 pt, line spacing 1.5, first-line indent `Pt(24)`.
-- H1 16 pt 黑体, H2 14 pt, H3 12 pt, black, bold=False, keep_with_next.
-- Set `style.element.rPr.rFonts.set(qn("w:eastAsia"), "宋体")`; setting `font.name` alone leaves CJK to fallback.
-- Cover ends with `add_page_break()`; if the next front-matter section (abstract/TOC) also starts with a page break, you get a **blank page**. Removing 摘要 means deleting both its heading call and its TOC entry, and checking for the doubled break (content page numbers shift by −1).
+## 环境准备
 
-## Tables
-- `style="Table Grid"`, `autofit=False`, and set **both** `table.columns[i].width` and each `cell.width` (tblGrid alone vs tcW alone can disagree).
-- Sum column widths to ≤14.6 cm; verify programmatically (a 16.2 cm table still "built" fine and overflowed only in the render).
-- Header row: `w:tblHeader` for repeats; `w:cantSplit` per row; set `keep_with_next=True` on every cell paragraph except the last row so small tables stay on one page.
-- Table caption above, figure caption below, both 10.5 pt 宋体 bold centered; caption `keep_with_next=True` before a table, picture paragraph `keep_with_next=True` before its caption.
+- 用仓库虚拟环境 Python；缺 `python-docx` 时 pip 安装。
+- 中文图：`matplotlib.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei"]`，`axes.unicode_minus = False`。
+- 整文档版式检查用 LibreOffice headless（`soffice --headless --convert-to pdf --outdir <dir> <docx>`）。Aspose.Words 评估版约 10 页后截断且不处理中文避头尾，只适合短探针。
 
-## Native equations (OMML)
-- Inline math in a `w:p`, centered by tab stops: center tab at 7.32 cm, right tab at 14.64 cm; add `\t`, `m:oMath`, then `\t（2-1）`.
-- Build runs: `<m:r><m:t xml:space="preserve">..</m:t></m:r>`; upright with `<m:rPr><m:sty m:val="p"/></m:rPr>`.
-- **Stacked limits**: `m:nary` + `limLoc=undOvr` still renders side-limits in inline math. Instead compose `m:limLow` / `m:limUpp` around the operator run (∑, max, ⊕); this stacks limits correctly and looks like display math.
-- Insert with `parse_xml(f'<m:oMath xmlns:m="...math">...')`. Word opens these as editable formulas.
-- Prose complexity `O(b^d)`: use runs with `run.font.superscript = True`; leaving `^d`/`^{d/2}` literal looks like unfinished LaTeX.
+## 页面与字体
 
-## TOC that looks complete without pressing F9
-- Field spanning paragraphs: begin + instrText (`TOC \o "1-2" \h \z \u`) + separate in the first entry paragraph, entries as plain text + right tab with `WD_TAB_LEADER.DOTS`, `fldChar end` run in the last entry paragraph.
-- Add `<w:updateFields w:val="true"/>` to `settings.xml` so Word refreshes on open.
-- Page numbers: render once with LibreOffice, match normalized heading text per page, write `toc_pages.json`, rebuild. Keep TOC on its own page and ≤~37 entries at 10 pt/1.0 spacing or it spills and shifts every page number.
-- Any content change that adds/removes pages invalidates `toc_pages.json`: rebuild with it renamed, re-render, re-extract, rebuild again. Verify final page count and first/last TOC entries.
+- A4 `Cm(21.0) × Cm(29.7)`，上下 `Cm(2.54)`、左右 `Cm(3.18)` → 正文宽度 **14.64 cm**。
+- Normal：宋体（eastAsia）+ Times New Roman，12 pt，1.5 倍行距，首行缩进 `Pt(24)`。
+- 标题：H1 16 pt 黑体、H2 14 pt、H3 12 pt，黑色、`bold=False`、`keep_with_next`。
+- 中文必须设 `style.element.rPr.rFonts.set(qn("w:eastAsia"), "宋体")`，只设 `font.name` 会回退字体。
+- 封面末尾 `add_page_break()`；若下一节（摘要/目录）又自带分页，会多出空白页。删摘要需同时删标题、目录条目与重复分页，正文页码相应 −1。
 
-## Code/pseudocode blocks
-- One paragraph per block, Consolas + 宋体 eastAsia at 8.2–9 pt, paragraph shading `w:shd fill=F4F4F4` inserted before `w:spacing/w:ind/w:jc/w:rPr`, `keep_together=True`.
-- Long blocks can leave big page gaps; accept or split.
-- Pseudocode label paragraph must be `keep_with_next=True` or it strands at page bottom (seen with 算法 3).
+## 表格与图表
 
-## Figures: size for the printed width, not the screen
-- matplotlib fonts are absolute points; inserting a 7.8 in-wide figure at 14.6 cm scales everything by ~0.74, turning 7 pt labels into 5.2 pt. Size after render, not on screen.
-- Fix by either raising font sizes ~1.3–1.5× or shrinking `figsize` toward 5.75 in, then re-render and check for box/text overflow. A 3×3 pipeline redraw was needed after a naive font bump.
-- Do not put a title inside a figure when the docx already adds a `图 N` caption (duplicate).
-- Numbers to compare go in a table; a small trend chart is fine but remove per-point labels that collide with axes.
-- Missing glyphs: YaHei lacks superscripts ⁰/⁸ → write `3^8`, not `3⁸`.
-- Compute derived labels in the figure script from source data (e.g. window codes from the cell pattern) instead of hardcoding; hardcoded codes silently disagreed with redrawn patterns.
-- Verify every figure in the final PDF at 100 dpi; text overlap is obvious there and invisible when only viewing the PNG at 200 dpi.
+- 三线表：`tblBorders` 仅 top/bottom `single sz=12`（1.5 pt），其余 none；表头单元格底边 `single sz=6`；无底纹、无竖线，不用 Table Grid。
+- `autofit=False`，同时设 `table.columns[i].width` 与每个 `cell.width`；列宽之和 ≤14.6 cm（只在渲染时会暴露溢出）。
+- 行 `cantSplit`、首行 `w:tblHeader`；除末行外单元格段落 `keep_with_next=True`，小表不跨页。
+- 表题在表上方、图题在图下方，10.5 pt 宋体加粗居中；表题与图片段落各自 `keep_with_next`。
+- 图片宽度 ≤14.6 cm；matplotlib 字号按插入后比例缩放换算，避免标签缩到 5 pt 不可读；图内不要再写标题（与 `图 N` 图题重复）。
 
-## Board screenshots from the app itself (looks far better than matplotlib)
-For the MyGo repo, use the native UI's headless tester instead of drawing boards:
-- Write a temporary Go test in `ui/` (package ui) using `newTestApp(t)`, `app.st.modeIndex = 2` (玩家对战), `app.newGame()`, then legal alternating `app.pick(row,col)` calls, `tester := mygoui.NewTester(app.View(), 1180, 800)`, `tester.Advance(300ms)`, `tester.Frame()`, `png.Encode(tester.Image())`.
-- `app.st.game.MoveCount` assert catches rejected moves. Move counts must obey alternation (black = white or white+1 after black's turn).
-- Recommendation marker: set `app.board.HoverRow/HoverCol` to a free point; it renders a red-ringed preview stone. Say in the caption that the ring is a preview, not a played stone.
-- Full-window screenshot at 14.6 cm keeps the app chrome; UI text is small but the board is clear. Cropping to board+side list is the fallback if labels must be readable.
-- Delete the temporary test afterwards unless the user wants a permanent asset generator.
+## 原生公式（OMML）
 
-## Windows file locking
-- WPS/Word can hold the docx open; `python-docx` save fails with `PermissionError` and `mv` with "another program is using this file". Never kill the office suite.
-- Build with an env-overridable output: `OUT = Path(os.environ.get("REPORT_OUT", default))`, write to `…-终稿.docx`, continue TOC/verification there, then rename to the canonical name once the lock is gone.
-- A stale `~$*.docx` lock file alone does not prove a lock; test with a rename.
+- 行内公式段落用制表位居中+右对齐：中心 7.32 cm、右 14.64 cm，顺序为 `\t` + `m:oMath` + `\t（2-1）`。
+- run：`<m:r><m:t xml:space="preserve">…</m:t></m:r>`；正体用 `<m:rPr><m:sty m:val="p"/></m:rPr>`。
+- 上下限不要用 `m:nary`（行内模式下 `limLoc=undOvr` 仍排在右侧）；改用 `m:limLow` / `m:limUpp` 包住算子 run，可正确堆叠。
+- 通过 `parse_xml(f'<m:oMath xmlns:m="…math">…')` 插入；Word 打开为可编辑公式。
+- 正文复杂度如 `O(b^d)` 用 `run.font.superscript = True`，不留字面 `^d` / `^{d/2}`。
 
-## Verification (mandatory)
-1. Reopen with python-docx; assert table count/widths, image extents ≤14.6 cm, `<m:oMath>` count.
-2. Convert with LibreOffice to PDF, render pages via PyMuPDF at 100 dpi, and eyeball: table splits, figure/caption separation, equation glyphs, TOC page, screenshot cropping.
-3. Check the first page of each major section and the references page; a near-empty trailing page means references should start on their own page or spacing should be tightened.
-4. Rebuild after any figure/text change; numbers in prose must come from a JSON produced by the same run.
+## 静态目录域（打开即完整）
 
-## Gotchas seen
-- `keep_with_next` inside table cells is how you stop 1-row table spill.
-- A 26-page report with 8 figures/12 tables is fine; don't pad with an abstract if the user says no.
-- Commit via eval `commit` namespace if asked; never `git add`/`git commit`.
+- 跨段域：begin + instrText（`TOC \o "1-2" \h \z \u`）+ 首条目段 separate，条目为纯文本 + 右对齐点前导 Tab，末条目段放 end。
+- `settings.xml` 加 `<w:updateFields w:val="true"/>`，Word 打开时刷新。
+- 页码：先 LibreOffice 渲染一次，按归一化标题文本匹配页码写入 `toc_pages.json` 再重建。目录独占一页，条目过多（约 >37 条 10 pt 单倍行距）会溢出并导致全篇页码漂移。
+- 增删页后旧 `toc_pages.json` 失效：临时改名重建 → 渲染 → 重新抽取 → 再重建，核对总页数与目录首末条目。
+
+## 代码/伪代码块
+
+- 每块一个段落或逐行段落：Consolas + 宋体 eastAsia 8.2–9 pt，段底纹 `w:shd fill=F4F4F4`（插在 `w:spacing/w:ind/w:jc/w:rPr` 之前），`keep_together=True`。
+- 伪代码标签段设 `keep_with_next=True`，否则会孤立在页底。
+
+## 文件占用
+
+- WPS/Word 占用时保存抛 `PermissionError` 或 `mv` 报占用；不要杀办公进程。
+- 构建输出支持环境变量 `OUT = Path(os.environ.get("REPORT_OUT", default))`，写到临时名继续校验，解锁后覆盖正式名。只有 `~$*.docx` 不代表一定被占用，以 rename 测试为准。
+
+## 必做校验
+
+1. 重开 docx，断言表数量/列宽、图片宽度 ≤14.6 cm、`m:oMath` 数量。
+2. LibreOffice 转 PDF，PyMuPDF 100 dpi 逐页检查：表格跨页、图表分离、公式字形、目录页、截图裁切。
+3. 抽查各主章节首页与参考文献页；近空尾页说明需分页或收紧间距。
+4. 改动任何图或文字后重建；正文数字全部来自同一次运行产出的 JSON/CSV。

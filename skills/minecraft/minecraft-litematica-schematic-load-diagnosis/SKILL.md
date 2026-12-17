@@ -1,49 +1,35 @@
 ---
 name: minecraft-litematica-schematic-load-diagnosis
-description: "Diagnose read-only why Litematica (投影) in a modpack instance refuses .litematic/.schematic/.nbt schematic files: distinguish missing extension support from unsupported internal schematic Version, by decompiling the mod jar and parsing the file's NBT header."
-x-omp-provenance:
-  generator: manage_skill
-  created: 2026-12-14T08:03:11.634Z
-  updated: 2026-12-14T08:03:11.634Z
-  sessions:
-    - 01a2738f-e080-7220-ad81-130e74e7acb6
-  projects:
-    - D:\software\hmcl\.minecraft\versions\机械动力空岛3.1.0b
+description: 只读诊断 Litematica（投影）加载 .litematic/.schematic/.nbt 失败：区分“后缀不支持”与“内部 Schematic Version 过高”，通过反编译模组类与解析文件 NBT 头部定位
 ---
 
-# Litematica schematic load diagnosis (read-only)
+# Litematica 投影加载失败诊断
 
-Use when a user says 投影/Litematica "不支持 .litematic" (or a schematic silently fails) in a modpack instance.
+## 适用场景
+用户反馈投影/Litematica “不支持 .litematic” 或导入后无反应，实例可能正在运行，全程只读。
 
-## Key fact
+## 核心事实
+Litematica 原生支持 `.litematic`，并在列表中接受 `.schem/.schematic/.nbt`。加载失败几乎总是文件内 `Version` 字段超出当前模组支持范围，而不是后缀问题。
 
-Litematica natively maps `.litematic` (and lists `.schem/.schematic/.nbt`). A load failure is almost always the internal `Version` field, not the suffix.
+## 步骤
+1. 确认实际模组 jar 与版本：`ls mods | grep -i litematica`（文件名可能带 `[投影]` 前缀）。
+2. 只需反编译相关类（`javap` 即可，无需完整反编译器）；解压到**实例外**临时目录，结束删除：
+   - `FileType` 的 `fromFile`：识别后缀（区分大小写 `endsWith`）。
+   - `WidgetSchematicBrowser$FileFilterSchematics` 的 `accept`：浏览器显示的后缀；子目录由前置库单独列出。
+   - `LitematicaSchematic` 常量（`javap -p -constants`）取 `SCHEMATIC_VERSION`。
+   - `readFromNBT` 字节码中的版本门槛 `>= 1 && <= SCHEMATIC_VERSION`，否则报错键 `litematica.error.schematic_load.unsupported_schematic_version`（中文 lang：`不支持的或将来版本的原理图 '%d'`）。
+3. 解析文件根 NBT 头部（gzip + NBT，无名根 compound）：读取 `Version`、`SubVersion`、`MinecraftDataVersion`、`Metadata.Name`、`Metadata.EnclosingSize`、区域数量。用 eval Python 写最小 NBT 读取器，注意每个 int/long 负载后推进偏移。
+4. 将 `MinecraftDataVersion` 映射到 MC 版本（可查公开版本表或 `gofedako` 类站点，grep 数字）。
+5. 查是否有可修复的更新：Modrinth `api.modrinth.com/v2/project/litematica/version?game_versions=[...]` 看 `version_number`/`date_published` 与目标 MC 版本的支持情况。
 
-## Procedure
+## 报告
+- 若后缀本身被支持，先纠正前提并指出被拒绝的字段。
+- 给表格：文件 | Version | DataVersion | 来源 MC 版本 | 当前模组能否加载。
+- 区分“导入 vs 加载”：Schematic Manager 的 Import 按钮仅对 `.schematic/.schem/.nbt` 出现；`.litematic` 用“加载原理图”入口。
+- 不要建议改后缀。将 `Version` 改小只绕过检查，新方块状态/字段可能错误。
+- 真正修复：用匹配 MC 版本的客户端 + 对应 Litematica 打开，或让作者按整合包版本重新导出。
 
-1. Confirm the actual jar and version:
-   - `ls mods | grep -i litematica` (names may be `[投影] litematica-fabric-<mc>-<ver>.jar`).
-2. Decompile only the classes needed (Java 17 `javap` works; no decompiler needed). Extract to a temp dir **outside the instance** (respect read-only), then delete it:
-   - `FileType` → `fromFile` tells recognized suffixes (case-sensitive `endsWith`).
-   - `WidgetSchematicBrowser$FileFilterSchematics` → `accept` lists suffixes shown in the browser; subdirectories are listed separately by malilib, so subfolders are browsable.
-   - `LitematicaSchematic` constants (`javap -p -constants`) → `SCHEMATIC_VERSION` (e.g. 6 for 1.20.1 0.15.4).
-   - `javap -p -c LitematicaSchematic | sed -n '/private boolean readFromNBT/,/readSubRegionsFromNBT/p'` → version gate `>= 1 && <= SCHEMATIC_VERSION`, else message key `litematica.error.schematic_load.unsupported_schematic_version`.
-   - zh_cn lang: `不支持的或将来版本的原理图 '%d'`.
-3. Parse each file's root NBT header (gzip + NBT; root is an unnamed compound). Read `Version`, `SubVersion`, `MinecraftDataVersion`, `Metadata.Name`, `Metadata.EnclosingSize`, and region count.
-   - Write a minimal NBT reader in eval Python; avoid the common bug of forgetting to advance the offset after int/long payloads.
-4. Map `MinecraftDataVersion` → MC release. Fast exact lookup: `curl -sL https://gofedako.com/mc/java/versions/` then grep the number. Examples seen: 3120=1.19.2, 3465=1.20.1, 3955=1.21.1, 4788=26.1.1, 4790=26.1.2, 4903=26.2.
-5. Check whether an update could fix it: `curl -s 'https://api.modrinth.com/v2/project/litematica/version?game_versions=%5B%221.20.1%22%5D'` and inspect `version_number`/`date_published`. 0.15.4 is the last 1.20.1 build; v7 schematics have no 1.20.1 reader.
-
-## Reporting
-
-- State the premise is wrong when the suffix is supported; show the rejected field.
-- Table: file | Version | DataVersion | source MC | loadable by installed mod.
-- Also cover the "导入 vs 加载" confusion: Schematic Manager's Import button only appears for `.schematic/.schem/.nbt`; `.litematic` loads via 加载原理图.
-- Do not suggest renaming the suffix. Patching `Version` 7→6 only bypasses the check; newer block states/data can be wrong.
-- Real fixes: open with a matching-MC client + matching Litematica, or have the author re-export on the pack's MC version.
-
-## Pitfalls
-
-- Some files are valid but tiny; verify magic `1f 8b 08` and full NBT parse, not just size.
-- `MinecraftDataVersion` can be *newer* than the pack; block names are strings in Litematica palettes, but numeric conversions and new fields are not guaranteed.
-- Clean up temp extraction/cURL artifacts; leave the instance untouched.
+## 常见坑
+- 文件很小不一定是坏的；验证 gzip 魔数 `1f 8b 08` 并完整解析 NBT。
+- `MinecraftDataVersion` 可能比整合包更新；Litematica 调色板是字符串方块名，但数值转换和新字段不保证兼容。
+- 清理临时解压与缓存产物，不改动实例。

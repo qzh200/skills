@@ -1,117 +1,54 @@
 ---
 name: minecraft-frp-multiplayer-lag-triage
-description: "Diagnose Minecraft modpack multiplayer lag/timeouts and single-player join failures on this Windows box: separate integrated-server tick stalls from SakuraFrp tunnel, node, and remote-player client issues using game logs, jcmd, frpc logs, and TCP RTT checks."
-x-omp-provenance:
-  generator: manage_skill
-  created: 2026-12-05T12:21:53.672Z
-  updated: 2026-12-07T10:50:48.685Z
-  sessions:
-    - 01a24609-c58c-74b1-915f-710a05bfbbbe
-    - 01a2500c-d936-766e-a23c-35ed239b0c4d
-  projects:
-    - D:\software\hmcl\.minecraft\versions\PoopSky 2026
-    - D:\software\hmcl\.minecraft\versions\Yet Another Bingo_ Ultimate
+description: 排查 Minecraft 整合版局域网联机卡顿/超时/进不来：用游戏日志、jcmd、FRP 服务日志与 TCP RTT 区分主机 tick 卡顿、隧道节点与远端客户端问题
 ---
 
-# When to use
+# 联机延迟与加入失败排查（FRP 隧道）
 
-User reports 联机卡顿 / rubberbanding / 连接超时 while hosting a singleplayer world opened to LAN (LanServerProperties) behind a SakuraFrp TCP tunnel on this Windows machine, **or** a named player "进不来" (join fails repeatedly).
+## 适用场景
+单机开局域网（LanServerProperties 等）再经内网穿透（frp/SakuraFrp 类 TCP 隧道）联机时，玩家报告卡顿、回弹、连接超时，或某玩家反复“进不来”。
 
-# Layout on this box
+## 先认清环境
+- 存档/日志在 `<实例>/saves/<world>`、`<实例>/logs/latest.log`、`debug.log`、`*.log.gz`；启动器版本 JSON 决定 classpath。
+- 隧道服务日志在服务安装目录（常见为 `ProgramData` 下的服务日志目录，文件按日期命名），其 `config.json` **含账号 token，绝不打印**。
+- 经 frpc 转发的远端玩家在服务端日志里显示为 `127.0.0.1:<port>`；主机自己是 `name[local:E:...]`。真实远端 IP 不可见。
+- 隧道通常只转发 TCP 25565；语音模组 UDP 端口未转发属正常，不是卡顿源。
 
-- Instance: `D:/software/hmcl/.minecraft/versions/<pack name>` (e.g. `PoopSky 2026`, `Yet Another Bingo_ Ultimate`)
-- Game logs: `logs/latest.log`, `logs/debug.log`, rotated `logs/*.log.gz`
-- Launcher: SJMCL portable (`SJMCL_*.exe`), config `sjmclcfg.json`; version JSON holds classpath/args, memory is set by the launcher
-- JDK tools: `C:/Program Files/jdk/bin/jcmd.exe`
-- SakuraFrp: `C:\ProgramData\SakuraFrpService\Logs\SakuraFrpService.YYYYMMDD.log`; `config.json` **contains the account token — never print it**
-- frpc command line includes `--proxy none`; tunnel endpoint is visible as `218.x.x.x:8088` in `netstat -ano | findstr <frpc pid>`
-- Remote players all appear as `127.0.0.1:<port>` (frpc forward). Host's own account logs in as `name[local:E:xxxxxxxx]`.
+## 排查顺序
+1. **确认 JVM**：`jcmd <pid> VM.command_line`、`VM.flags`、`GC.heap_info`；用分配/已用堆数值判断内存，不要凭感觉归咎内存。
+2. **游戏日志关键字**：`Can't keep up`、`lost connection`、`连接超时`、`moved too quickly`、`Timed out`、`Connection reset`、世界生成/worker 行；与玩家进出、换维度的时间戳对齐。
+3. **排除自造卡顿**：查 `command_history.txt` 是否有 `/tick rate <n>` 实验——`Running Xms or Y ticks behind` 中 Y 约等于 n×秒数 时是人为设置，不是真实过载。
+4. **主机健康**：系统可用内存、CPU 负载/频率、电源计划、网卡错误/丢包、磁盘类型（SSD/HDD）；ping 网关与公共 DNS 看本地链路。
+5. **隧道服务日志**：提取节点名、限速（`限速已更新: N Mibit/s`）、负载高告警、`网络波动导致数据连接断开`/EOF/连接映射目标失败、重连时间戳。
+6. **分类定位**
+   - `Can't keep up` + 同秒世界生成/worker 日志 + 首次进入维度 → 主机侧生成/TP 尖峰，多为一次性。
+   - 超时时刻无 `Can't keep up`，但有 `moved too quickly` 成批出现或 frpc EOF/重连 → 网络路径（隧道/节点/远端）。
+   - frpc 静默但超时 → 故障在 frpc 之外：远端↔节点或主机↔节点丢包（TCP 会无错误地停滞）。
+   - `/tp` 后单发 `moved too quickly` 多为正常下落；只有大区块批量位移才是抖动征兆。
+7. **测节点 TCP RTT**：节点常屏蔽 ICMP，100% ping 丢包不是证据。用 `TcpClient.Connect(node, port)` + `Stopwatch` 采样 5–6 次看均值与抖动。
+8. **查存档规模**：`saves/<world>` 大小与 `.mca` 数量，判断自动保存是否可能是卡顿源。
 
-# Triage order
+## 登录阶段“进不来”的判定
+日志格式区分阶段：
+- `Name (/127.0.0.1:port) lost connection: 连接中断`（带地址）→ 登录/配置阶段。
+- `Name lost connection: ...`（无地址）→ 已进入 PLAY 阶段。
+- 检查标记：`UUID of player X is <uuid>`（正版会话校验通过）；`Failed to verify username but will let them in anyway!`（`hasJoined` 返回 null 且单机模式，离线放行）；两者皆无只有 `lost connection` → 客户端在发送 key 包前自行断开，是认证中止而非服务端踢出。
+- UUID v3 = 离线档案（`md5("OfflinePlayer:"+name)`）；v4 = 会话 UUID。
+- `disconnect.lost`（“连接中断”）是客户端异常关闭的默认文案；服务端主动拒绝会带明确 reason（`Incompatible client`、白名单、模组消息）。无 reason 就不是服务端拒绝。
+- 决定性证据是**远端客户端自己的 latest.log**：`Setting user:` 看档案名；`InvalidCredentialsException: Status: 401` 或签名解析失败 = 会话失效/离线启动器；日志以 `Connecting to ...` 后直接 `Stopping!` 无错误 = 客户端握手自断。
+- 需要确认机制时用 `javap` 读 `ServerLoginPacketListenerImpl`、`ServerLoginPacketListenerImpl$1`、`ClientHandshakePacketListenerImpl`：单机宽容仅在 `hasJoined` 返回之后生效，救不了更早中止的客户端。
+- 修复：客户端用有效账号登录（或与服务端同 authlib-injector/认证服）；处理后让玩家重新提供客户端日志验证。
+- 模组不匹配不是此症状主因：对比双方日志 `Loading N mods:` 树（名称+版本逐行 diff），完全一致即可排除。
 
-1. **Identify the JVM.**
-   `Get-CimInstance Win32_Process -Filter "name='java.exe'" | Select ProcessId,WorkingSetSize`
-   `jcmd <pid> VM.command_line`, `VM.flags`, `GC.heap_info`.
-   Heap ~8 GB with 3–4 GB used is healthy; do not blame memory without numbers.
-2. **Grep the game log** for: `Can't keep up`, `lost connection`, `连接超时`, `moved too quickly`, `Timed out`, `Connection reset`, `Saving sub-levels`, `c2me-worker`.
-   Correlate exact timestamps with player join/leave/dimension change.
-3. **Rule out fake lag.** Read `command_history.txt`: `/tick rate <n>` experiments produce `Running Xms or Y ticks behind` where Y = n × seconds. If Y matches the rate, it is self-inflicted, not lag.
-4. **Host health.** `Win32_OperatingSystem` (free RAM), `Win32_Processor` (LoadPercentage, clocks), `powercfg /getactivescheme`, `Get-NetAdapterStatistics -Name WLAN` (errors/discards), `Get-PhysicalDisk` (SSD vs HDD). Ping gateway and `223.5.5.5` for local loss/latency.
-5. **Read the SakuraFrp service log** (one file per day). Extract:
-   - node name/host (e.g. `frp-rib.com`, `石家庄联通PLUS1`)
-   - `限速已更新: N Mibit/s` (free tunnel cap)
-   - `负载较高` warnings
-   - `网络波动导致数据连接断开` / `EOF` / `连接映射目标 ... 失败`
-   - reconnect timestamps
-6. **Classify the symptom.**
-   - `Can't keep up` + worldgen/mixin worker lines at the same second + first dimension entry → host-side worldgen/TPS spike, usually one-off.
-   - Timeouts with **no** `Can't keep up` at that time, plus `moved too quickly` batching, plus frpc EOF/reconnect → network path (tunnel/node/remote).
-   - Timeout while frpc is silent → break beyond frpc: remote player ↔ node, or host ↔ node packet loss (TCP can stall without an frpc error).
-   - `moved too quickly` alone after a `/tp` is often only the teleport; check for a large delta (e.g. >10 blocks y) as a packet-batching hint.
-7. **Measure RTT to the node over TCP** (ICMP is usually blocked 100%, which is normal).
-   PowerShell `TcpClient.Connect(node, 8088)` with a `Stopwatch`, 5–6 samples. 30–45 ms with ~15 ms spread is typical for a cross-province free node.
-8. **Check the world** (`saves/<world>`): size, `*.mca` count. A 30–100 MB world means autosave is not the cause.
+## 常见坑
+- `/tick rate` 造成的过载假象。
+- 客户端 HTTP 代理（如 `-Djava.net.useSystemProxies=true` + 本地代理）只影响模组下载；frpc 若带 `--proxy none` 与游戏卡顿无关，除非存在 TUN 虚拟网卡。
+- 整合包每局重建存档时 `server.properties`/playerdata 可能缺失，不能作为判断依据。
 
-# Join failure in the login phase (player never enters)
-
-Read the two log formats — they identify the phase:
-
-- `Name (/127.0.0.1:port) lost connection: 连接中断` **with** address → login/configuration listener.
-- `Name lost connection: ...` **without** address → PLAY listener (already in world).
-
-Then check for three markers:
-
-| marker | meaning |
-|---|---|
-| `UUID of player X is <uuid>` | server `hasJoined` succeeded (session verified) |
-| `Failed to verify username but will let them in anyway!` | `hasJoined` returned null AND `server.isSingleplayer()` → offline profile, **let in** |
-| neither, only `lost connection: 连接中断` | client closed before sending the key packet — it is an auth abort, not a kick |
-
-Fast facts to distinguish:
-
-- UUID v3 (`...-3xxx-...`, equals `md5("OfflinePlayer:"+name)`) = offline profile; v4 = session UUID from the auth server. Compute offline UUIDs to identify.
-- `disconnect.lost` = "Connection Lost" (zh `连接中断`) is the default reason for an abrupt close; server kicks log their own reason (`Incompatible client`, `not white-listed`, mod message). No reason ⇒ not a server-side rejection.
-- The integrated server (`MinecraftServer.getSingleplayerProfile()`) bypasses verification **only for the host's own account**; LAN players go through `usesAuthentication()`. Singleplayer's leniency applies *after* `hasJoined` returns, so it cannot rescue a client that aborts earlier.
-
-**Decisive evidence is the remote client's own `latest.log`** (ask for it, WeChat file paths work: `G:/wx/xwechat_files/.../latest.log`):
-
-- `Setting user: <name>` shows the client's profile name (compare with the name in the server log).
-- `InvalidCredentialsException: Status: 401` / `Realms ... Failed to parse into SignedJWT: 0000...` ⇒ offline or expired session (cracked/offline launcher).
-- Client `logs/latest.log` ends with `Connecting to <ip>, <port>` then `Stopping!` with no error ⇒ the client itself aborted the handshake (no screen log).
-
-Bytecode proof (no decompiler needed, the jar ships mapped class names):
-
-```
-d=/c/Users/25630/AppData/Local/Temp/mccls; mkdir -p "$d"; cd "$d"
-unzip -o -q "<instance>/<pack>.jar" "net/minecraft/server/network/ServerLoginPacketListenerImpl*.class" \
-  "net/minecraft/client/multiplayer/ClientHandshakePacketListenerImpl.class"
-javap -p -c -cp . net.minecraft.server.network.ServerLoginPacketListenerImpl
-javap -p -c -cp . 'net.minecraft.server.network.ServerLoginPacketListenerImpl$1'
-javap -p -c -cp . net.minecraft.client.multiplayer.ClientHandshakePacketListenerImpl
-```
-
-- Server `handleHello`: host-name match → local channel; else `usesAuthentication() && !isMemoryConnection()` → `ClientboundHelloPacket(..., shouldAuthenticate=true)`.
-- Server `$1.run()`: `hasJoinedServer` → UUID line; null + `isSingleplayer` → warn + offline profile; else `unverified_username` kick.
-- Client `handleHello` → `authenticateServer()` → `sessionService.joinServer(profileId, accessToken, hash)`; on failure: `serverData.isLan()` ⇒ log `Authentication failed: {}` and continue, **otherwise** `connection.disconnect(reason)` and no `ServerboundKeyPacket` is sent. That is the exact signature of "server logs nothing but lost connection".
-
-Fix: the client must sign in with a valid account (Microsoft is enough — the server's `hasJoined` failing against littleskin still falls back to offline and lets them in). Mod-set mismatch is *not* implicated: diff both `Loading 140 mods:` blocks (name+version per line) before blaming it — an identical list rules it out.
-
-# Pitfalls
-
-- Player IP `127.0.0.1` means frpc forwarding, not a local player; the real remote IP is invisible.
-- frp nodes commonly drop ICMP: 100% ping loss is not proof of packet loss.
-- `running 1010ms or 2020 ticks behind` is usually `/tick rate 2000`, not overload.
-- `moved too quickly` after `/tp player target` is often normal falling; only large batched deltas indicate jitter.
-- The tunnel carries only TCP 25565. Simple Voice Chat `24454/udp` is not forwarded, so remote voice chat cannot work and is not a lag source.
-- `-Djava.net.useSystemProxies=true` + v2rayN makes HTTP mod requests go to `127.0.0.1:10808`; frpc itself uses `--proxy none`, so this does not explain game lag. Check for a TUN adapter before suspecting the proxy.
-- Do not conclude "不是正版验证" just because a fallback exists — the client-side `joinServer` can block long before the server's leniency runs. Get the client log first.
-- Bingo-style packs reset/recreate `saves/<world>` each session, so `server.properties`/playerdata are absent and usercache only lists successful joins.
-
-# Fixes, highest impact first
-
-1. Switch SakuraFrp node to a nearby, low-load one; restart tunnel and retest.
-2. Bypass the free 10 Mibit/s tunnel with P2P (e4mc / Tailscale / ZeroTier), or direct LAN `host-ip:25565` if both players share the campus subnet.
-3. Lower `renderDistance` and `simulationDistance` to 8 for both players; cut entity distance.
-4. Remote player: wired connection if possible; measure their jitter to the tunnel host.
-5. Accept the first-End-entry worldgen stall, or pre-visit before a fight; keep `simulationDistance` ≤ 8–10.
-6. Join failure at login: have the player sign in to a valid account (or install the same authlib-injector + auth server as the host); verify with their own `latest.log` afterwards.
+## 修复优先级
+1. 换近处低负载节点，重启隧道重测。
+2. 用 P2P（e4mc/Tailscale/ZeroTier）或同子网直连替代限速免费隧道。
+3. 双方降低 `renderDistance`、`simulationDistance`（8–10 左右），减少实体距离。
+4. 远端玩家尽量有线；测其到主机的抖动。
+5. 首次进入末地等世界生成卡顿可接受，或提前踩点。
+6. 登录失败：先解决账号认证，再复测。

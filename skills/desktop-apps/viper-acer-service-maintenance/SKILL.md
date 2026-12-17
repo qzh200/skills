@@ -1,31 +1,22 @@
 ---
 name: viper-acer-service-maintenance
-description: "Maintain the Viper (Acer control center) repo release and Acer service integration: diagnose GET_CONNECTED_DEVICE failures, uninstall official PredatorSense appx/Burn/MSI, and ship the fixed package."
-x-omp-provenance:
-  generator: manage_skill
-  created: 2026-12-11T06:54:49.382Z
-  updated: 2026-12-11T06:54:49.382Z
-  sessions:
-    - 01a263ac-e599-7536-8aa4-7b4e72e0e208
-  projects:
-    - E:\Viper
+description: 维护硬件厂商控制中心程序与后台服务集成（以 Acer 控制中心为例）：诊断设备查询失败、用回退策略读写灯光/模式、卸载官方厂商应用并安全发布修复包。
 ---
 
-# Viper (Acer control center, E:/Viper)
+# 硬件控制中心服务维护（Acer 示例）
 
-Go + MyGo GUI. Release flow: `package.ps1` → `dist/Viper` (bin + official driver + `dist_template` scripts) → zip root without folder. CLI `viper`, GUI `viperui`; scripts in `dist_template/`.
+适用场景：Go + GUI 的第三方控制中心（如 Acer 控制中心类工具）通过本地服务读写硬件状态；需要诊断 `GET_CONNECTED_DEVICE` 等查询失败、清理官方厂商应用、生成可分发 ZIP 包。
 
-Related skills: `windows-bat-crlf-and-ps1-bom` (bat CRLF / ps1 BOM), `go-windows-gui-console-icon` (windowsgui + .syso icon).
+相关技能：`windows-bat-crlf-and-ps1-bom`（bat CRLF / ps1 BOM）、`go-windows-gui-console-icon`（windowsgui + .syso 图标）。
 
-## Acer agent protocol facts
+## 1. 本地服务协议（Acer 示例）
 
-- TCP `127.0.0.1:46933`, frame = `ACER` + uint32 LE packet id + JSON `{Function, Parameter}`; response one JSON object with `result` (`"0"` ok).
-- Packet ids: 0 init/capability, 10 monitor, 20 get data, 30 `GET_CONNECTED_DEVICE`, 40 effect, 100 set.
-- Some service builds answer **packet 30 with `result:"1"` permanently** while packet 20 `LIGHTING` works fine. Device slot 0 = active global mode (effect/speed/direction/brightness/color), slots 1..N = per-zone `LEDs` (e.g. 133 LEDs, effect STATIC).
-- Consequence: never make reads or write verification depend on the device list; `internal/machine/lighting.go` falls back to `lightingFrom(0/1)` (`lightingFromPayload`, `verifyLightingFromPayload`). `Lighting()/LightingBrightness()/Backlight()/SetBacklight()/verifyLighting` all have fallbacks.
-- `GET_CONNECTED_DEVICE` may also be gated on `AcerLightingService` running; install scripts start both `AASSvc` and `AcerLightingService`.
+- TCP `127.0.0.1:46933`，帧 = `ACER` + uint32 LE packet id + JSON `{Function, Parameter}`；响应为单个 JSON 对象，`result:"0"` 表示成功。
+- packet id：0 初始化/能力，10 显示器，20 读数据，30 `GET_CONNECTED_DEVICE`，40 效果，100 写设置。
+- 部分服务版本会对 packet 30 永久返回 `result:"1"`，而 packet 20 的 `LIGHTING` 正常。设备 slot 0 为全局模式（效果/速度/方向/亮度/颜色），slot 1..N 为分区 `LEDs`。
+- **结论**：读状态与写后校验不要依赖设备列表；读取失败时回退到按 slot 0/1 构建设备模型（`lightingFrom`），校验也基于返回载荷（`verifyLightingFromPayload`）。设备查询可能还要求厂商灯光服务在运行；安装脚本应启动相关服务（如 `AASSvc` 与 `AcerLightingService`）。
 
-Probe without changing state:
+只读探测示例（不改状态）：
 
 ```bash
 python - <<'EOF'
@@ -51,20 +42,21 @@ print(ask(s,20,{"Function":"LIGHTING","Parameter":{"device":0}}))
 EOF
 ```
 
-`go run ./cmd/agcheck machine` is the read-only end-to-end probe.
+另提供只读的端到端探测子命令（如 `go run ./cmd/agcheck machine`）便于排障。
 
-## Uninstalling official PredatorSense
+## 2. 卸载官方厂商应用（PredatorSense 示例）
 
-Identities seen on this box (verify, don't assume version):
+先用 `Get-AppxPackage -AllUsers`、注册表 Uninstall 键（HKLM / HKLM WOW6432Node / HKCU）枚举实际标识，**核实后再删，不要硬编码版本**。常见类型：
 
-- Appx: `ULICTekInc.PredatorSenseforNotebook` (5.0.1463.0) → `Get-AppxPackage -AllUsers` + `Remove-AppxPackage -AllUsers`; also deprovision via `Get-AppxProvisionedPackage -Online`.
-- Burn bundle "PredatorSense Installer": registry `QuietUninstallString` = `"C:\ProgramData\Package Cache\{...}\PredatorSense5.exe" /uninstall /quiet`; run with `Start-Process`, wait.
-- MSIs: "PredatorSense Config" `{96621502-61EC-4961-B7C3-BEB3513F4E59}`, hidden "PredatorSense Prerequisites" `{ACE90D56-859A-44A3-A056-E849735C2A85}`; enumerate all `DisplayName -like 'PredatorSense*'` in HKLM/HKLM WOW6432Node/HKCU Uninstall and `msiexec /x {code} /qn /norestart` (1605 = already gone, 3010 = reboot).
-- Implementation lives in `dist_template/UninstallPredatorSense.ps1` + ASCII launcher bat (batch keeps ASCII only: UTF-8 multi-byte bat lines under `chcp 65001` can make cmd misparse; Chinese output comes from PowerShell).
-- Always support `-DryRun`; never delete Viper services/drivers in this script — warn that official uninstall may remove them and that re-running the install script restores them.
+- Appx 包：`Get-AppxPackage -AllUsers <name>` 后 `Remove-AppxPackage -AllUsers`，并用 `Get-AppxProvisionedPackage -Online` 去预置。
+- Burn bundle：注册表 `QuietUninstallString`（形如 `"...\Package Cache\{...}\X.exe" /uninstall /quiet`），用 `Start-Process` 执行并等待结束。
+- MSI：按 `DisplayName -like '<VendorApp>*'` 找到 ProductCode 后 `msiexec /x {code} /qn /norestart`（1605 = 已不存在，3010 = 需重启）。
+- 卸载脚本始终支持 `-DryRun`；不要删除本工具自己的服务/驱动，但要警告官方卸载可能移除它们、重跑安装脚本可恢复。
+- 启动器 bat 保持纯 ASCII（`chcp 65001` 下含多字节字符的 bat 易被 cmd 误解析），中文提示由 PowerShell 输出。
 
-## Environment notes
+## 3. 发布与环境注意
 
-- Bash here is MSYS; `cmd.exe /c` needs `MSYS_NO_PATHCONV=1` and quotes survive poorly — test batches via an ASCII-named copy or a wrapper bat.
-- Windows PowerShell 5.1 reads GBK without BOM: every `.ps1` with Chinese needs a UTF-8 BOM; batch files must be CRLF and are tracked with `eol=crlf` in `.gitattributes`.
-- This box has no `pwsh`; `go test ./...` runs headless in ~10s.
+- 发布流程：打包脚本 → `dist/<app>`（bin + 官方驱动 + 模板脚本）→ ZIP 根目录直接放文件（不套一层文件夹）；打包后回读检查 bat 为 CRLF、中文文件名完好、模板脚本与产物逐字节一致。
+- MSYS/Git Bash 调 `cmd.exe /c` 需 `MSYS_NO_PATHCONV=1` 且引号易损坏；测试批处理时用 ASCII 命名的副本或包装 bat。
+- Windows PowerShell 5.1 无 BOM 时按 ANSI（中文系统 GBK）解码，含中文的 `.ps1` 必须带 UTF-8 BOM；`.bat` 必须 CRLF 并在 `.gitattributes` 标记 `eol=crlf`。详见 `windows-bat-crlf-and-ps1-bom`。
+- 修改服务/驱动安装卸载逻辑后，用 shim 方案隔离验证，不直接改动系统状态。

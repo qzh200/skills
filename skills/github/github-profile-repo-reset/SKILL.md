@@ -1,74 +1,55 @@
 ---
 name: github-profile-repo-reset
-description: "Fully wipe and recreate a GitHub profile repo (E:/qzh200/qzh200): grant delete_repo via gh device flow, delete/recreate the repo, re-init the local git repo as an empty tree, and verify the empty state."
-x-omp-provenance:
-  generator: manage_skill
-  created: 2026-12-14T13:23:30.682Z
-  updated: 2026-12-14T13:23:30.682Z
-  sessions:
-    - 01a274aa-c7a0-7584-a94b-37fda501120a
-  projects:
-    - E:\qzh200
+description: 清空并重建 GitHub Profile 仓库（授权 delete_repo 设备流、删除/重建远程仓库、本地重置为空提交树并验证空状态）
 ---
 
-# GitHub profile repo full reset
+# GitHub Profile 仓库彻底重置
 
-Use when the user asks to start over and empty both the GitHub repo and the local clone (e.g. profile repo `qzh200/qzh200`). Destructive: confirm delete-vs-empty and backup choice first.
+## 适用场景
+- 用户明确要求把 Profile 仓库 `<user>/<user>`（或指定仓库）完全清空并重建，包括远程与本地。
+- 属破坏性操作：先确认是"删除重建"还是"清空内容"，是否需要备份。
 
-## 1. Check delete_repo scope
-
+## 1. 检查 delete_repo 权限
 ```bash
 gh auth status
 gh api user -i | grep -i '^x-oauth-scopes:'
 ```
+默认 `gh` token 通常只有 `gist, read:org, repo, workflow`，删除仓库会返回 HTTP 403 "Must have admin rights to Repository"。存储的 git HTTPS 凭据往往是同一个 token。
 
-Default `gh` scopes: `gist, read:org, repo, workflow` — no `delete_repo`, so `gh repo delete` returns HTTP 403 ("Must have admin rights"). The stored git HTTPS credential is usually the same token.
-
-## 2. Grant delete_repo without blocking the turn
-
-Run the refresh backgrounded with a log and no real browser launch:
-
+## 2. 通过设备流授权 delete_repo
 ```bash
-(BROWSER=echo nohup gh auth refresh -h github.com -s delete_repo </dev/null >/tmp/gh-auth.log 2>&1 &)
+BROWSER=echo nohup gh auth refresh -h github.com -s delete_repo </dev/null >/tmp/gh-auth.log 2>&1 &
 sleep 5; cat /tmp/gh-auth.log
 ```
+命令会打印一次性代码与 `https://github.com/login/device`（代码通常也会复制到剪贴板，约 15 分钟内有效）。打开该 URL 让用户在页面上授权 **GitHub CLI**，然后重新检查 scope 是否包含 `delete_repo`。授权后后台任务退出，可用进程工具查看状态。
 
-It prints a one-time code and `https://github.com/login/device`; code is copied to clipboard. Open the page for the user (`powershell.exe -NoProfile -Command "Start-Process 'https://github.com/login/device'"`) and ask them to authorize GitHub CLI. The job finishes with exit 0 after authorization; verify the scope now includes `delete_repo`.
+> 若无浏览器中继可用，不要无故假设无头浏览器或已有 session 能完成授权；以 `gh auth refresh` 输出与 scope 核验为准。
 
-Do NOT yield expecting the user to authorize if a browser relay is available and authorized; but the relay is typically not installed on this box, and CDP ports (9222/9223/9333/9444) are closed.
-
-## 3. Delete, recreate, push empty
-
+## 3. 删除、重建、推送空提交
 ```bash
-gh repo delete qzh200/qzh200 --yes
-gh repo create qzh200/qzh200 --public
+gh repo delete <owner>/<repo> --yes
+gh repo create <owner>/<repo> --public   # 或 --private，按用户要求
 ```
-
-Local wipe and re-init (only if the user asked to clear local too):
-
+仅当用户也要求清空本地时：
 ```bash
-cd /e/qzh200
-rm -rf .git .github assets README.md github-contribution-grid-snake*.svg
+rm -rf .git .github assets README.md <其他受跟踪文件>
 git init -q -b main
-git remote add origin https://github.com/qzh200/qzh200.git
+git remote add origin https://github.com/<owner>/<repo>.git
 git commit -q --allow-empty -m "chore: init empty profile repository"
 git push -u origin main
 ```
+一个空提交即可得到可推送分支且不含任何文件。
 
-An empty commit gives a pushable branch with no files.
-
-## 4. Verify
-
+## 4. 验证
 ```bash
-gh api repos/qzh200/qzh200 --jq '[.default_branch,(.size|tostring)]|@tsv'   # main  0
-gh api repos/qzh200/qzh200/contents                                         # []
-gh api repos/qzh200/qzh200/commits/main --jq '.commit.tree.sha'             # 4b825dc642cb6eb9a060e54bf8d69288fbee4904
+gh api repos/<owner>/<repo> --jq '[.default_branch,(.size|tostring)]|@tsv'   # 如 main 与 0
+gh api repos/<owner>/<repo>/contents                                         # []
+gh api repos/<owner>/<repo>/commits/main --jq '.commit.tree.sha'             # 空树 SHA
 ```
+`git ls-remote origin` 应只显示 `refs/heads/main`。刚推送后某些 endpoint 短暂 404 属传播延迟，优先用 contents 接口确认。
 
-`git ls-remote origin` shows only `refs/heads/main`. A transient 404 on the git-trees endpoint right after push is propagation; use the contents endpoint.
-
-## Pitfalls
-
-- `git pull origin gitascii` while on `main` merges that branch into main; never use it for inspection — use `git show origin/gitascii:<path>`.
-- Deleting the repo kills `gitascii`/`output` branches, so the GitAscii action will fail until re-onboarding (Studio or a hand-built `gitascii.json` + workflow).
-- The `delete_repo` scope persists on the token; mention it, re-login to drop it.
+## 常见坑
+- 删除仓库会丢失设置、分支、工作流、release、issues，以及依赖特定分支的第三方配置（如自动卡片服务）；相关 action 会失败直到重新接入。
+- 不要用 `git pull origin <其他分支>` 来"查看"分支内容，在 `main` 上会误合并；改用 `git show origin/<branch>:<path>`。
+- `delete_repo` scope 会保留在 token 上；提醒用户如需收回可重新登录授权去掉该 scope。
+- 备份：未要求备份时，删除前应确认；本地 `.git` 可能是最后一份历史。

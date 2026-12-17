@@ -1,82 +1,34 @@
 ---
 name: minecraft-modded-lan-join-crash-triage
-description: "Diagnose modded Minecraft LAN/FRP join crashes from a friend's \"错误报告-*.zip\": read client crash, triangulate with host-side latest.log, separate primary connection failure from downstream registry-sync NPE, diff both mod lists, and identify ViaFabricPlus compression-pipeline bugs."
-x-omp-provenance:
-  generator: manage_skill
-  created: 2026-12-08T06:10:10.585Z
-  updated: 2026-12-08T06:10:10.585Z
-  sessions:
-    - 01a25408-84a7-763d-88b0-a5e91b886662
-  projects:
-    - D:\software\hmcl\.minecraft\versions\XPlus PerioTable based on Minecraft 26.1.2 (Fabric)
+description: 根据朋友发来的“错误报告-*.zip”排查模组版联机加入崩溃：读客户端崩溃、与主机日志交叉定位主因、区分后续 registry-sync NPE、对比双方模组列表、验证跨版本模组管线冲突
 ---
 
-# Modded LAN join crash triage (host + friend, MC 26.x Fabric)
+# 模组版局域网/穿透联机加入崩溃排查
 
-## Trigger
-Friend reports "联机报错" and sends `错误报告-YYYY-MM-DD_HH.MM.SS.zip` (produced by PCL/崩溃助手). The host runs the same pack on this box (`D:/software/hmcl/.minecraft/versions/<instance>`), friend on another machine (`D:\PCL——MC\versions\<instance>`).
+## 适用场景
+朋友联机报错并发送 `错误报告-*.zip`（PCL 等崩溃助手生成），主机运行同一整合包。客户端与主机可能在不同机器。
 
-## 1. Unpack and read the client crash first
-```bash
-T="$LOCALAPPDATA/Temp/crash-1405"; rm -rf "$T"; mkdir -p "$T"; cd "$T"
-unzip -o -q "<zip path>"      # filenames may be mojibake; ignore, use known names
-head -60 crash-*-client.txt
-```
-Most common shape — **symptom, not cause**:
-```
-Description: Ticking screen
-java.lang.NullPointerException: Ticking screen
-  at MappedRegistry.remap/unmap            <- fabric-registry-sync-v0 disconnectAfter
-  at Minecraft.unmap
-  at ...ClientCommonPacketListenerImpl.onDisconnect
-```
-The real failure is earlier in `latest.log`: look for
-```
-[..] [Render thread/ERROR]: Failed to handle packet ...ClientboundFinishConfigurationPacket, disconnecting
-java.lang.NullPointerException: ... "this.element" is null
-  at DataComponentInitializers$BakedEntry.apply
-  at RegistryDataCollector.updateComponents / collectGameRegistries
-```
-= client applied server registry data components and hit a null Holder → incomplete/mismatched registry snapshot. Record it, but do not fix it yet.
+## 步骤
+1. **先读客户端崩溃**
+   - 解压到实例外临时目录（中文文件名可能乱码，按已知文件名取），`head -60 crash-*-client.txt`。
+   - 常见表象（不是主因）：`Description: Ticking screen` + `NullPointerException` 位于 `MappedRegistry.remap/unmap`（registry-sync 断连钩子）、`ClientCommonPacketListenerImpl.onDisconnect`。
+   - 真正错误更早在 `latest.log`：如 `Failed to handle packet ...ClientboundFinishConfigurationPacket, disconnecting` + `DataComponentInitializers$BakedEntry.apply` 空 Holder（客户端应用了服务端 registry 数据组件但遇到 null）→ 记录，先不修。
+2. **与主机侧日志交叉（决定性）**
+   - 查主机 `logs/latest.log` 末 40 条时间戳、`lost connection|PacketSendListener|NoSuchElement|Exception`。
+   - 典型根因模式：某跨版本模组在登录压缩阶段重排 netty pipeline 抛 `NoSuchElementException: via-encoder`（`DefaultChannelPipeline.getContextOrDie`、`Connection.setupCompression`、`ServerLoginNetworkAddon.sendCompressionPacket`），主机随即踢出连接，客户端收到不完整配置后死于 registry NPE。主因是主机侧管线异常。
+3. **证明不是模组集不一致**
+   - 从双方日志提取 `Loading N mods:` 的模组树（`- <id>` 行排序），`diff`；为空即一致。仅客户端装饰类模组（皮肤等）可不一致，影响 registry 的 id 必须一致。
+4. **更新前先比对字节码**
+   - 不要假设“新版已修”。解压模组及其内层 jar（`META-INF/jars/`），用 `javap -p -c` 比对新旧版本的冲突类是否相同。
+   - 同时确认其他模组（如 packetfixer 类）只改常量/缓冲区大小，不删除 netty handler。
+5. **修复**
+   - 同版本联机不需要跨版本兼容模组（如 ViaFabricPlus），异常在主机侧，优先主机移除，最好双方都移除：
+     - 将 jar 移到 `mods-backup/` 并从整合包清单（`modpack.cfg` 的 `.manifest.files` / `modrinth.index.json` 的 `.files`）删除对应条目：`jq '(.manifest.files // .files) |= map(select(.path != "mods/xxx.jar"))'`。
+     - 先扫所有 jar 的 `depends` 确认没有模组依赖它，移除才安全。
+     - 编辑清单不需关游戏，但 jar 在游戏运行时被锁定（删除报错）→ 让主机先退出游戏。
+   - 重测加入；若客户端仍 NPE，在朋友侧也移除该模组，再怀疑世界 datapack/registry 差异（服务端存档由不同模组创建），回看主机 `lost connection` 原因。
 
-## 2. Triangulate with the HOST-side log (decisive)
-```bash
-V="D:/software/hmcl/.minecraft/versions/<instance>"
-grep -anE '^\[1[0-9]:' "$V/logs/latest.log" | tail -40
-grep -aE 'lost connection|PacketSendListener|NoSuchElement|Exception' "$V/logs/latest.log"
-```
-Known root cause pattern seen live (ViaFabricPlus 4.5.5 + Fabric API networking, MC 26.1.2):
-```
-java.util.NoSuchElementException: via-encoder
-  at DefaultChannelPipeline.getContextOrDie / remove
-  at ViaChannelInitializer.reorderPipeline
-  at Connection.handler$...$viafabricplus$reorderCompression
-  at Connection.setupCompression
-  at ServerLoginNetworkAddon.sendCompressionPacket
-[..] [Server thread/INFO]: <player> (<uuid>) lost connection: 连接中断
-```
-Host drops the login connection; the client then receives a partial configuration and dies with the registry NPE above. Primary cause = host-side pipeline exception.
-
-## 3. Prove it is NOT a mod-set mismatch
-Extract both `Loading N mods:` trees from host and friend logs and diff:
-```bash
-ex() { awk '/Loading [0-9]+ mods:/{f=1;next} f&&/^\[/{f=0} f' "$1" | grep -E $'^\t- ' | sed -E $'s/^\t- //; s/ +$//' | sort; }
-ex "$V/logs/latest.log" > host-top.txt; ex "$T/latest.log" > friend-top.txt
-diff host-top.txt friend-top.txt   # empty => same 261 mods incl. builtins
-```
-Client-only cosmetics (e.g. CustomSkinLoader) may show up; registry-affecting ids must match.
-
-## 4. Before recommending an update, compare the offending code
-Don't assume "newer = fixed". ViaFabricPlus 4.5.6 still ships the **identical** `ViaChannelInitializer.reorderPipeline` bytecode as 4.5.5 (unconditional `pipeline.remove(injector.getEncoderName())`):
-```bash
-unzip -p ViaFabricPlus-4.5.x.jar 'META-INF/jars/viaversion-common-*' ... > v.jar
-unzip -p v.jar com/viaversion/viaversion/platform/ViaChannelInitializer.class > x.class
-javap -p -c x.class | sed -n '/reorderPipeline/,/^$/p'
-```
-Check `packetfixer` too: its mixins only `ModifyConstant` buffer/timeout sizes (`ConnectionMixin`, `Compression*Mixin`), they do not remove netty handlers — so it is not the cause.
-
-## 5. Fix
-- Same-version LAN does not need ViaFabricPlus (it only bridges cross-version servers / older clients). Remove it on the **host** first (exception is host-side), ideally both sides:
-  - `mods/ViaFabricPlus-4.5.5.jar` → move to `mods-backup/` and delete entries from `modpack.cfg` + `modrinth.index.json` (`jq '(.manifest.files // .files) |= map(select(.path != "mods/ViaFabricPlus-4.5.5.jar"))'`).
-  - No mod declares a dependency on `viafabricplus`/`viaversion` (verify with a `depends` scan), so removal is safe; the game need not be closed to *edit manifests*, but the jar is **locked while the game runs** (`rm`: os error 32) → have the host exit the game first.
-- Retest join. If the client still NPEs, remove VFP on the friend's side as well, then suspect world datapack/registry differences (server world created with different mods) and check the host's `lost connection` reason again.
+## 常见坑
+- 客户端崩溃栈的空的 registry 映射多为下游后果，别把它当根因修。
+- 内层嵌套 jar 才是实际代码所在，外层包装 jar 里看不出问题。
+- 清理临时解压目录，不修改实例文件（除明确修复动作）。

@@ -1,91 +1,71 @@
 ---
 name: ml-course-assignment-suite
-description: "Build a complete Chinese ML course assignment package (dataset, reproducible code, DOCX report with OMML/figures/tables, PPTX with notes, per-slide speech, verification) from a requirements/template DOCX; includes strict-template report mode."
-x-omp-provenance:
-  generator: manage_skill
-  created: 2026-12-03T06:45:46.005Z
-  updated: 2026-12-03T07:17:21.653Z
-  sessions:
-    - 01a23a78-073a-73f8-a89f-1c52bb29d36d
-  projects:
-    - E:\learn
+description: 按课程要求 DOCX 模板构建完整中文机器学习大作业包：数据集、可复现代码、含 OMML 公式/图表/三线表的 DOCX 报告、带备注的 PPTX 与逐页演讲稿，并做渲染核验。
 ---
 
-## When to use
+## 适用场景
 
-User asks for a 大作业/课程设计 package: 报告 + PPT + 演讲稿 + 代码, especially 实用机器学习/数据分析. Requirements come as a DOCX template; dataset is usually UCI/sklearn.
+用户要求交付完整课程大作业/课程设计包：报告 + PPT + 演讲稿 + 代码，通常面向机器学习/数据分析类课程。需求以 DOCX 模板给出，数据集多来自 UCI/sklearn 等公开源。
 
-## Deliverable layout
+## 产出目录
 
 ```
 project/
-  data/                 raw dataset (keep csv, drop zips)
-  src/config.py         paths, feature lists, seed
-  src/data.py           load / feature engineering / preprocessor / split
-  src/train.py          tuning, OOF threshold, metrics, results.json, joblib
-  src/figures.py        EDA + results figures from results.json
-  src/build_report.py   DOCX (strict template by default)
-  src/build_pptx.py     PPTX + speaker notes
-  src/build_speech.py   speech DOCX + MD
+  data/                 原始数据（保留 csv，删掉压缩包）
+  src/config.py         路径、特征列表、随机种子
+  src/data.py           加载 / 特征工程 / 预处理 / 划分
+  src/train.py          调参、OOF 阈值、指标、results.json、模型文件
+  src/figures.py        由 results.json 生成 EDA 与结果图
+  src/build_report.py   DOCX（默认严格模板模式）
+  src/build_pptx.py     PPTX + 讲者备注
+  src/build_speech.py   演讲稿 DOCX + MD
   tests/test_data.py
-  output/results.json   single source of truth for every number
+  output/results.json   所有数字的唯一来源
   figures/ report/ pptx/ speech/
   README.md requirements.txt
 ```
 
-## Pipeline
+## 流程
 
-1. Read requirement + template DOCX with `read`; extract scoring items verbatim.
-2. Pick a real dataset with a natural binary target. Check leakage first (e.g. bank marketing `duration`).
-3. Write `data.py`: drop post-outcome columns, sentinel handling (`pdays=999`), log1p long tails, rare-category merge, `ColumnTransformer`, stratified split.
-4. `train.py`: two model families (linear + tree ensemble), 3-fold PR-AUC grid, 5-fold CV, threshold from training OOF predictions only, metrics: accuracy/precision/recall/F1/ROC-AUC/PR-AUC/Brier/logloss/KS/top-20% lift & capture; save predictions npz.
-5. `figures.py`: target distribution, feature distributions, correlation, ROC/PR, confusion, threshold scan, importance, learning curve, terminal screenshot. Use Microsoft YaHei; no in-figure title if the DOCX caption already names it.
-6. Build report from `results.json` only; never hand-type numbers.
-7. Build PPT 16:9, ~18 slides, notes on every slide, per-slide speech with timing table.
-8. Verify, then clean previews.
+1. 用 `read` 读取需求与模板 DOCX，逐条摘出评分项。
+2. 选有自然二分类标签的真实数据集，先排查泄漏列（如营销数据中的通话时长）。
+3. `data.py`：剔除结果后置列、处理哨兵值（如 `999` 表示缺失）、对长尾做 log1p、合并稀有类别、`ColumnTransformer`、分层划分。
+4. `train.py`：至少两类模型（线性 + 树集成），网格搜索用 3 折、最终评估用 5 折；阈值只在训练集 OOF 预测上确定；指标含 accuracy/precision/recall/F1/ROC-AUC/PR-AUC/Brier/logloss/KS/top-20% lift 与 capture；保存预测 npz。
+5. `figures.py`：目标分布、特征分布、相关性、ROC/PR、混淆矩阵、阈值扫描、特征重要性、学习曲线、终端截图。中文字体显式指定；图内不再重复标题，由 DOCX 题注承担。
+6. 报告只从 `results.json` 读取数字，禁止手填。
+7. PPT 16:9，约 15–20 页，每页有备注；演讲稿含逐页时长表。
+8. 核验后清理预览图与临时文件。
 
-## Report specifics
+## 报告排版要点
 
-- A4, 2.54/3.18 cm margins, 宋体/Times 12 pt, 1.5 line spacing, first-line indent 24 pt.
-- Three-line tables only; set header row `height=Cm(0.85)`, `AT_LEAST`, `cantSplit`, `tblHeader`.
-- Put threshold in its own column; long labels in narrow columns wrap badly. Use 8 columns: 方案/τ/accuracy/precision/recall/F1/ROC-AUC/PR-AUC.
-- OMML: use `m:sSub`/`m:sSup`/`m:f`, manual `m:limLow`/`m:limUpp` for ∑ limits; no `m:nary` inline.
-- Terminal screenshot: >=11 pt monospace in a 8.8×6.4 in figure, else unreadable when scaled to 14 cm.
-- Keep the last code block <=7 lines and no trailing spacer, or it spills a blank page.
+- A4，页边距约 2.54/3.18 cm；宋体/Times 12 pt，1.5 倍行距，首行缩进 24 pt。
+- 只用三线表；表头行设置最小高度、`cantSplit`、`tblHeader` 以便跨页重复。
+- 阈值单独成列；窄列里的长标签会严重换行。列数过多时拆分或缩短表头。
+- OMML 公式用 `m:sSub`/`m:sSup`/`m:f`；求和上下限手动用 `m:limLow`/`m:limUpp`，避免行内 `m:nary` 错位。
+- 终端截图字号足够大（图幅约 9×6 in 时至少 11 pt 等宽字体），缩放到正文宽度后仍可读。
+- 最后一个代码块控制在 7 行内且不加多余空段，避免溢出空白页。
 
-## Strict-template mode (user says 严格按模板)
+## 严格模板模式（用户要求严格按模板）
 
-When the user rejects "补丁" sections, ship only:
+只保留模板规定的章节，不额外增加摘要/关键词/目录/页眉/总结/参考文献/附录，也不插 TOC 域。结构按模板编号逐条对应（绪论小节、项目方案小节、优缺点与改进、训练/测试/泛化误差等），每节内容完整但不过度扩写。正文从第 1 页起编号，页码仅放页脚。构建时用精简 builder 复用完整版 builder 的排版与 OMML 辅助函数，然后用脚本断言各 Heading 标题存在、禁止章节数为零。
 
-1. Cover: `《实用机器学习》课程报告` + 班级/学号/姓名 on separate centered lines.
-2. `I 题目` + actual project title.
-3. `II 报告`.
-4. `1、机器学习技术概述` with exactly `（1）`–`（5）`.
-5. `2、针对你所构建的数据分析项目解决方案……` using the template's full heading, with exactly `（1）`–`（3）`:
-   - (1) 算法1/算法2: input, output, model formulas, steps, results + terminal screenshot discussion.
-   - (2) 算法1/算法2: `1）优点 2）缺点 3）改进方法`.
-   - (3) `1）训练误差 2）测试误差 3）泛化误差`, with CV table and learning curve.
+## PPT 常见坑
 
-Never include 摘要/关键词/目录/页眉/总结/参考文献/附录 in strict mode. No TOC field. Page numbers in footer only, body starts at 1. Target ~5.8k Chinese chars, 5 figures (ROC/PR, confusion, terminal, importance, learning), 5 tables (preprocessing, results, improvement, CV, business), 6 equations. Build with a thin builder importing shared layout/OMML helpers from a separate full builder; verify by listing Heading paragraphs and asserting the forbidden section names count is zero.
+- 用 Aspose.Slides 渲染后逐页检查；预览水印仅用于检查。
+- 卡片内长公式会溢出到相邻条目：缩小字号或加宽卡片。
+- 表格高度按表头 + 行数 × 行高估算，后续卡片放在表格下方计算位置，不要估计 y。
+- 混淆矩阵与阈值曲线不要挤在同一页，拆成两页。
+- 检查 `left + width <= slide_width`，同时目视检查文字碰撞。
 
-## PPT pitfalls
+## 演讲稿
 
-- Render with Aspose.Slides and inspect every slide; watermark is preview-only.
-- Long formulas in a bounded card overflow into adjacent bullets: shrink font or widen card.
-- Table height: `header + rows*row_h`; place following cards below it, not at a guessed y.
-- Do not split confusion matrix and threshold curves onto one crowded slide; use two slides.
-- Check shapes with `left+width <= slide_width`, but also visually check text collisions.
+约 15–20 页，10–12 分钟；每页 30–45 秒，带累计时间表与过渡语，附若干有数据支撑的答辩问答。
 
-## Speech
+## 核验清单
 
-18 slides, ~11 min: 30–45 s each; include cumulative timing table, transitions, 8 Q&A with data-backed answers.
-
-## Verification checklist
-
-- `python -m unittest discover -s tests -v` green.
-- Rebuild all artifacts from `results.json`; no missing `weighted_variant` keys.
-- Aspose.Words truncates around 10 pages: build tail/mid probe DOCX by deleting body elements before/after a heading, then render.
-- Aspose.Words and Aspose.Slides conflict on `aspose.pyreflection`; reinstall `aspose-words` for DOCX, `aspose-slides` for PPTX, not both at once.
-- Keep TOC as a field with `w:updateFields=true` in full mode; strict mode has no TOC. Never save an Aspose-updated DOCX (it inserts an evaluation notice).
-- Full mode: 9 images, 8 tables, 6 OMML equations. Strict mode: 5 images, 5 tables, 6 equations; CN chars >= 2500 (target ~5.8k).
-- Remove `output/preview`, `_contact.png`, zips, `__pycache__` before handoff.
+- `python -m unittest discover -s tests -v` 全绿。
+- 所有产出由 `results.json` 重建，不缺失字段。
+- 评测库渲染页数受限时，可删除正文前/后元素构造头部/尾部探针 DOCX 分别渲染检查。
+- 同时装 DOCX 与 PPTX 评测库可能因共享反射模块冲突：用前只保留当前任务所需的那个。
+- 完整模式保留可更新的 TOC 域；严格模式无 TOC。不要保存被评测库更新过的 DOCX（会写入评测声明）。
+- 交付前删除 `output/preview`、拼图预览、压缩包、`__pycache__`。

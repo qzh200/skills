@@ -1,31 +1,21 @@
 ---
 name: go-windows-gui-console-icon
-description: "Hide the console of a Go Windows GUI app and give it a real exe/window icon: -H windowsgui, a hand-built COFF .syso with RT_GROUP_ICON/RT_ICON plus ADDR32NB relocations, ICO DIB/PNG rules, and verification via PE subsystem, ExtractAssociatedIcon and WM_GETICON."
-x-omp-provenance:
-  generator: manage_skill
-  created: 2026-12-11T06:20:45.754Z
-  updated: 2026-12-15T11:25:32.808Z
-  sessions:
-    - 01a263ac-e599-7536-8aa4-7b4e72e0e208
-    - 01a2796b-5ac5-741c-8668-84bb52bbfe64
-  projects:
-    - E:\Viper
-    - E:\Lite_cat
+description: Go Windows GUI 程序隐藏控制台窗口并嵌入真实 exe/窗口图标：-H windowsgui、手写 COFF .syso（RT_GROUP_ICON/RT_ICON + ADDR32NB 重定位）、ICO 格式规则与 PE/图标验证。
 ---
 
-# Go Windows GUI: no console + embedded icon
+# Go Windows GUI：无控制台 + 嵌入图标
 
-Use when a Go Windows GUI (MyGo/webview/native) opens a console window or shows a blank icon, and no windres/rsrc/mingw is installed.
+适用场景：Go Windows 桌面程序（MyGo/webview/原生 GUI）弹出控制台窗口、exe 或窗口显示空白图标，且机器上没有 windres/rsrc/mingw。
 
-## 1. No console window
+## 1. 隐藏控制台
 
-Build the GUI package with a GUI subsystem; keep CLIs on console:
+GUI 入口用 GUI 子系统构建，CLI 保持 Console：
 
 ```powershell
 go build -ldflags "-H windowsgui" -o bin/app.exe ./cmd/app
 ```
 
-Verify by parsing the PE optional header (Subsystem at optHeader+68, 2=GUI, 3=Console):
+解析 PE 可选头验证（Subsystem 位于 optHeader+68，2=GUI，3=Console）：
 
 ```python
 import struct
@@ -33,37 +23,31 @@ d=open('app.exe','rb').read(); lfa=struct.unpack_from('<I',d,0x3c)[0]; opt=lfa+2
 print(struct.unpack_from('<H',d,opt)[0], struct.unpack_from('<H',d,opt+68)[0])
 ```
 
-Note: `go run ./cmd/app` does NOT apply `-H windowsgui`, so its temp exe still flashes a console; run the built exe.
+注意：`go run ./cmd/app` 不会应用 `-H windowsgui`，临时 exe 仍会闪控制台；必须运行构建产物。
 
-## 2. Embed an icon without windres
+## 2. 无 windres 嵌入图标
 
-Go links `*.syso` objects found in the package directory; `foo_windows_amd64.syso` is GOOS/GOARCH constrained. `cmd/link/internal/ld/pe.go:addpersrc` turns the object's `.rsrc` symbol into a PE section and sets the resource data directory, but it does **not** fix offsets: `IMAGE_RESOURCE_DATA_ENTRY.OffsetToData` must be section-relative in the object **and** have an `IMAGE_REL_AMD64_ADDR32NB` (type 3) relocation on that 4-byte field, target = the `.rsrc` section symbol with addend = blob offset. The linker then writes `sectionRVA + addend`.
+Go 会链接包目录下的 `*.syso`；`foo_windows_amd64.syso` 可按 GOOS/GOARCH 约束。Go 链接器把 `*.syso` 的 `.rsrc` 符号变成 PE 资源节，但**不会修正偏移**：`IMAGE_RESOURCE_DATA_ENTRY.OffsetToData` 必须是对象内节相对偏移，并在该 4 字节字段上带 `IMAGE_REL_AMD64_ADDR32NB`（类型 3）重定位，目标为 `.rsrc` 节符号、加数为 blob 偏移；链接器写入 `sectionRVA + addend`。
 
-COFF layout that links:
+可链接的 COFF 布局要点：
 
-- File header: Machine 0x8664, NumberOfSections 1, PointerToSymbolTable, NumberOfSymbols 2, SizeOfOptionalHeader 0, Characteristics 0.
-- Section `.rsrc`: VirtualSize = SizeOfRawData = len(resources), PointerToRawData = 60, SizeOfRawData padded to 4. PointerToRelocations = 60 + SizeOfRawData (right after raw data, not 60; Go's loader reads raw data and relocs independently). Relocs 10 bytes each: VirtualAddress = data-entry offset in section, SymbolTableIndex 0, Type 3. Characteristics 0x40000040 (CNT_INITIALIZED_DATA | MEM_READ). Other flag combos make Go's loader fail with `unexpected flags`.
-- Symbol table after relocations: section symbol `.rsrc` (Value 0, SectionNumber 1, Type 0, StorageClass 3, 1 aux) + 18-byte aux (Length=rawSize, relocs, linenums, checksum, Number=1, Selection=0, 3 unused) + 4-byte empty string table.
+- 文件头：Machine 0x8664，1 个节，PointerToSymbolTable，2 个符号，SizeOfOptionalHeader 0。
+- 节 `.rsrc`：VirtualSize = SizeOfRawData = len(resources)，PointerToRawData = 60（头之后），原始数据 4 字节对齐。PointerToRelocations 紧跟在 raw data 之后（不是 60），因为加载器分别读取 raw 与重定位。重定位每项 10 字节：VirtualAddress = data-entry 在节内偏移，SymbolTableIndex 0，Type 3。Characteristics 0x40000040（CNT_INITIALIZED_DATA | MEM_READ）；其他组合会导致加载失败 `unexpected flags`。
+- 重定位之后是符号表：节符号 `.rsrc`（Value 0、SectionNumber 1、StorageClass 3、1 个 aux）+ 18 字节 aux + 4 字节空字符串表。
 
-Resource tree (3 directory levels, language neutral 0):
-`type dir (RT_ICON=3, RT_GROUP_ICON=14)` → `name dir (icon ids 1..N, group id 1)` → `language dir` → `IMAGE_RESOURCE_DATA_ENTRY {OffsetToData, Size, CodePage 0, Reserved 0}` → blobs aligned 4.
-Directory header: Characteristics 0, timestamp 0, versions 0, NumberOfNamedEntries 0 (u16 @+12), NumberOfIdEntries (u16 @+14); entries 8 bytes, target high bit set for subdirectories, clear for data entries.
+资源树三级目录（语言中立 0）：类型目录（RT_ICON=3、RT_GROUP_ICON=14）→ 名称目录（图标 id 1..N、组 id 1）→ 语言目录 → `IMAGE_RESOURCE_DATA_ENTRY {OffsetToData, Size, CodePage 0, Reserved 0}` → 4 字节对齐的 blob。目录头：Characteristics/timestamp/versions 为 0，NumberOfNamedEntries（u16 @+12）、NumberOfIdEntries（u16 @+14）；每项 8 字节，目标是子目录时高位为 1，数据项为 0。
 
-`RT_GROUP_ICON` payload = GRPICONDIR: u16 0, u16 1, u16 count, then per icon 14 bytes: width(0=256), height, colors 0, reserved 0, planes 1, bitCount 32, bytesInRes, nID.
+`RT_GROUP_ICON` 载荷为 GRPICONDIR：u16 0、u16 1、u16 count，随后每图标 14 字节：width(0=256)、height、colors 0、reserved 0、planes 1、bitCount 32、bytesInRes、nID。
 
-Images may be PNG (Vista+ supports PNG entries at all sizes); in the `.syso` PNG works for every size (verified with ExtractAssociatedIcon + LoadIconW). For a standalone `.ico` file, emit PNG only for 256px and 32-bit DIB (`BITMAPINFOHEADER` biHeight=2*h, bottom-up BGRA straight alpha, 1bpp AND mask) for smaller sizes so GDI+/System.Drawing can decode it.
+图像格式：`.syso` 内 PNG 对所有尺寸都可用（Windows Vista+，经 ExtractAssociatedIcon 与 LoadIconW 验证）。独立 `.ico` 文件建议 256px 用 PNG，较小尺寸用 32 位 DIB（BITMAPINFOHEADER，biHeight=2*h，自底向上 BGRA 直通 alpha，1bpp AND mask），以兼容 GDI+/System.Drawing 解码。
 
-Working reference implementation: `E:/Lite_cat/tools/genicon/main.go` (vector source via `golang.org/x/image/vector`, area-average downsampling, PNG + ICO + COFF syso in one run; `go run ./tools/genicon`).
+建议用脚本/工具并行生成 ICO 与 COFF `.syso`，由同一份内存图像输出，避免两者漂移；生成器与产物一并提交。
 
-MyGo Windows backend: `internal/windows/app.go` registerClasses does `LoadIconW(instance, 1)` for the window class (uses the embedded RT_GROUP_ICON id 1), and `Window.SetIcon(png)` also applies DPI-sized icons via WM_SETICON from a PNG. A custom hidden titlebar still needs the resource icon for taskbar/Alt-Tab/exe icon.
+窗口资源：注册窗口类时 `LoadIconW(instance, 1)` 使用嵌入的 RT_GROUP_ICON id 1；运行时也可通过 `Window.SetIcon(png)` / `WM_SETICON` 设置 DPI 尺寸图标。自定义无边框标题栏仍需资源图标用于任务栏/Alt-Tab/exe 图标。
 
-## 3. Verify
+## 3. 验证
 
-- PE optional header: subsystem 2 (GUI); data directory entry 2 (resource) RVA/size non-zero.
-- Explorer/exe icon: `[System.Drawing.Icon]::ExtractAssociatedIcon("app.exe").ToBitmap().Save(...)` → expect the right size and artwork.
-- Live window icon: launch, then `SendMessage(hwnd, 0x7F /*WM_GETICON*/, 1 /*ICON_BIG*/, 0)` (fallback `GetClassLongPtr(hwnd, -14)`), `Icon.FromHandle` → save PNG. Both non-zero with resource embedded; class icon is 0 without the `.syso`.
-- Title-bar screenshots via `PrintWindow(hwnd, hdc, 2)` often capture only the client area, so use WM_GETICON rather than pixels for the window icon.
-
-## Keeping it reproducible
-
-Commit the generator (`//go:build ignore` or tools/ command, run `go run`), the `.ico`, and the generated `.syso`. The generator must write the ICO and the syso from the same in-memory images so they cannot drift.
+- PE 可选头：Subsystem=2；数据目录第 2 项（资源）RVA/size 非零。
+- exe 图标：`[System.Drawing.Icon]::ExtractAssociatedIcon("app.exe").ToBitmap().Save(...)`，确认尺寸与图案正确。
+- 窗口图标：启动后 `SendMessage(hwnd, 0x7F /*WM_GETICON*/, 1 /*ICON_BIG*/, 0)`（回退 `GetClassLongPtr(hwnd, -14)`），`Icon.FromHandle` 保存 PNG。嵌入 `.syso` 后两者非零；无 `.syso` 时类图标为 0。
+- `PrintWindow` 截图常只捕获客户区，窗口图标应以 WM_GETICON 断言，不要靠像素。

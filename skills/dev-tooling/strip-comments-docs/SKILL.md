@@ -1,131 +1,72 @@
 ---
 name: strip-comments-docs
-description: "Strip all comments, docstrings and markdown docs from the MyGo repo (Go + Python) safely, keeping functional directives, then verify with go build/test and python unittest and commit"
+description: 安全地从 Go + Python 仓库中剥离所有注释、docstring 与 Markdown 文档，保留功能指令，并用构建/测试与仅删除 diff 验证后提交。
 ---
 
-# Stripping all comments and docs from the MyGo repo
+# 剥离注释与文档
 
-The repo is Go + Python (`aiworker/`, `az_worker/`, `classical_worker/`,
-`llm_worker/`, `mock_worker/`, `internal/`, `ui/`, `tests/contracts/`).
-Goal: remove every `#`/`//` comment, every Python docstring and every
-markdown doc, without breaking the build.
+## 适用场景
+- 需要把仓库中的 `#`/`//` 注释、Python docstring、Markdown 文档全部清除，同时不破坏构建、测试与运行时配置。
+- 仓库为 Go + Python 混合，可能是多模块/多 worker 目录结构；重复执行应当幂等。
 
-Check first what is actually left — a later run may already be nearly clean:
-
+## 预检
 ```sh
-git ls-files '*.md'                       # docs usually already gone
+git ls-files '*.md'
 git ls-files '*.go' | xargs grep -c '//' | grep -v ':0$'
 git ls-files '*.py' | xargs grep -c '#'  | grep -v ':0$'
 ```
+grep 命中大多来自字符串字面量（URL 中的 `//`、含 `#` 的字符串等），需逐行判断，不能盲目正则替换。docstring 对 grep 不可见，依赖 AST 扫描。
 
-Grep hits on `#`/`//` are mostly string literals (`"http://..."`,
-`"#a comment"`, `mygo.Hex("#171512")`) — inspect the lines, do not script
-blindly. Docstrings need the AST scan below; they are invisible to grep.
+## 删除与保留
+删除：全部 `*.md`（`git rm` 后清理空目录）、Python 所有注释和 docstring、Go 所有 `//` 与 `/* */` 注释、`.env.example` 中的纯注释行（保留 `KEY=VALUE`）。
 
-## What to delete vs. keep
+保留（功能必需，删除会破坏构建或契约）：
+- shebang（`#!/usr/bin/env python3` 等）
+- 指令注释：`# noqa:`、`# type:`、`# ruff:`、`# pylint:`、`# pragma:`、`# fmt:`、`# isort:`
+- Go 指令：`//go:embed`、`//go:generate`、`//line`、`//nolint`、`//export`（缺 `//go:embed` 会导致 `embed` 导入未使用）
+- 作为运行时契约或配置模板的文件：OpenAPI/YAML 规范、示例配置 JSON 等，它们属于代码契约而非文档
+- CGO 相关的 `import "C"` 及其前置注释
 
-Delete:
-- all `*.md` (README.md, need.md, `docs/**`) — `git rm` them and `rmdir` the
-  empty dirs
-- all `#` comments and all docstrings in `*.py`
-- all `//` and `/* */` comments in `*.go`
-- all `#` comment lines in `*.env.example` (keep the `KEY=VALUE` lines)
+先盘点仓库里实际存在的 Go 指令与特殊注释：
+```sh
+git ls-files '*.go' | xargs grep -n '//go:\|//nolint\|//line \|//export\|+build\|import "C"'
+```
 
-Keep (functional, deleting them breaks something):
-- shebangs (`#!/usr/bin/env python3` in `mock_worker/mock_worker.py`)
-- lint directives: `# noqa:`, `# type:`, `# ruff:`, `# pylint:`, `# pragma:`
-- `//go:embed` (assets/assets.go; without it `import _ "embed"` becomes an
-  unused import and the build fails — a free check that the directive survived)
-- `api/openapi.yaml` — the live API contract asserted by
-  `tests/contracts/openapi_test.go`, not documentation
-- `configs/engines.example.json` — runtime config template
+## Python 处理
+1. Docstring：用 `ast` 遍历 `Module`/`ClassDef`/`FunctionDef`，若 `body[0]` 是字符串常量则删除其 `lineno..end_lineno`。判断条件只看 `body[0]` 类型，不要附加 `len(body) == 1`（否则会漏掉带其他成员的 docstring）。若该作用域只剩 docstring，需在原缩进插入 `pass`，否则语法错误。
+2. 注释：用 `tokenize.generate_tokens` 处理，丢弃所有 `COMMENT` token（保留指令白名单），从 token 列截断到行尾。tokenize 能正确保留字符串内的 `#`。
+3. 整理：删除冒号行后残留的空行，3 个以上连续空行压成 2 个，去掉文件开头空行，保留单一结尾换行。重复执行幂等。
 
-## Python: docstrings (ast), comments (tokenize), then tidy
-
-Docstrings — walk the AST; for every `Module`/`ClassDef`/`FunctionDef`
-whose `body[0]` is a string constant, delete lines `lineno..end_lineno`.
-If that scope had *only* the docstring, insert `pass` at the docstring's
-indent, otherwise the block becomes a syntax error. Detect with `body[0]`
-being a string constant — do **not** additionally require `len(body) == 1`,
-or you skip every docstring in a class/function that has other members.
-
-Comments — `tokenize.generate_tokens`; drop every `COMMENT` token except
-`#\s*(noqa|type:|ruff:|pylint:|pragma:|fmt:|isort:)`; truncate from the
-token column to end of line. Tokenize, not regex, so `#` in strings survives.
-
-Tidy — drop a blank line directly after a line ending in `:` (left by a
-removed class/function docstring), collapse 3+ blank lines to 2, strip
-leading blanks, one trailing newline.
-
-Re-running is idempotent: the docstring is gone, the AST no longer sees it.
-
-**Line endings are per file.** `core.autocrlf=true` here and the index
-stores mixed endings: `cmd/app/main.go`, `az_worker/{arena,config,engine,
-features,mcts,network,selfplay,train,warmstart,__main__}.py`,
-`az_worker/tests/test_az_worker.py`, `llm_worker/{board,engine}.py`,
-`llm_worker/tests/test_llm_worker.py` are CRLF in HEAD; the rest are LF.
-A script that writes `\n` unconditionally replaces the whole file in the
-diff (hundreds of lines) instead of just the comments. Detect per file:
-
+**按文件保留换行符**：仓库可能混用 CRLF/LF。无条件写 `\n` 会把整个文件改写进 diff。逐文件检测：
 ```python
 raw = open(path, encoding="utf-8", newline="").read()
 nl = "\r\n" if "\r\n" in raw else "\n"
-... transform on raw.replace("\r\n", "\n") ...
-open(path, "w", encoding="utf-8", newline="").write(new.replace("\n", nl))
+# 在 raw.replace("\r\n", "\n") 上变换，再写回时 new.replace("\n", nl)
 ```
 
-## Go: parse with comments, keep only directives, print, gofmt
+## Go 处理
+用 `go/parser` 配合 `parser.ParseComments|parser.SkipObjectResolution` 解析（不能用无注释模式，否则会丢失 `//go:embed`）。把各语法节点的 `Doc`/`Comment` 置空，只保留前缀匹配 `//go:`、`//line `、`//nolint`、`//export ` 的注释组，再 `format.Node` 输出并 `gofmt -w`。校验：`grep -n '^\s*//'` 只剩下保留的指令。
 
-Parsing *without* `parser.ParseComments` drops `//go:embed` too, so filter
-instead: parse with `ParseComments|SkipObjectResolution`, nil every
-`Doc`/`Comment` field (`File`, `FuncDecl`, `GenDecl`, `TypeSpec`,
-`ValueSpec`, `Field`, `ImportSpec`), keep only comment groups whose
-comments start with `//go:`, `//line `, `//nolint`, `//export `, then
-`format.Node` into a buffer and `gofmt -w`. Verify `grep -n '^\s*//'`
-leaves just `assets/assets.go:5://go:embed icon.png`.
+临时脚本放在仓库内可写的 scratch 目录并在提交前删除（Windows Git Bash 可能没有可用的 `/tmp`）。
 
-Check first for lost-functionality comments:
-`git ls-files '*.go' | xargs grep -n '//go:\|//nolint\|//line \|//export\|+build\|import "C"'`
-— this repo has only the one `//go:embed`.
+## 验证
+- `go build ./... && go vet ./... && go test ./...`
+- Python：`python -m compileall -q <packages>` 和各测试目录的 `unittest discover`（按仓库实际解释器路径替换）。
+- `git diff --stat` 应只有删除（除非为 docstring 补了 `pass`）。
+- `git ls-files -z | xargs -0 grep -n "docs/\|README"` 应为空。
 
-Run the throwaway programs from a scratch dir (`tmpstrip/`) inside the repo
-(no `/tmp` on this Windows box) and `rm -rf` it before committing.
-
-## Verify (all must pass before reporting)
-
-```sh
-go build ./... && go vet ./... && go test ./...
-.venv/Scripts/python.exe -m compileall -q aiworker az_worker classical_worker llm_worker mock_worker tests
-.venv/Scripts/python.exe -m unittest discover -s az_worker/tests -t .
-.venv/Scripts/python.exe -m unittest discover -s classical_worker/tests -t .
-.venv/Scripts/python.exe -m unittest discover -s llm_worker/tests -t .
-```
-
-Diff must be **deletions only** (`git diff --stat`: `N deletions(-)`, no
-insertions) unless a `pass` was needed. `git ls-files -z | xargs -0 grep -n
-"docs/\|README\|need\.md"` must be empty.
-
-## Commit
-
-Script edits are not journalled per line, so `commit.draft()` lists every
-touched file under **Review** ("no edit record") and markdown deletions as
-"staged by others". Select them all, or the commit silently contains only
-part of the change:
-
+## 提交
+脚本编辑不会被逐行记录，`commit.draft()` 会把所有改动文件列在 Review（无编辑记录）中，需要显式全部选中：
 ```python
 d = await commit.draft()
 await d.take("**")
 await d.commit("chore: strip remaining docstrings and comments",
-               ["Remove comments in Go files, docstrings and comments in Python files.",
-                "Keep //go:embed and # noqa directives."])
+               ["Remove comments/docstrings; keep functional directives."])
 ```
+提交后检查 `git show --name-status HEAD | grep '^D'`（确认 Markdown 删除进入提交）与 `git status`（干净）。
 
-Check with `git show --name-status HEAD | grep '^D'` (markdown deletions must
-be listed) and `git status` (must be clean).
-
-## Afterwards
-
-`tests/contracts/openapi_test.go` and the Go contract tests read the spec and
-the workers, so they stay green on their own. The design/measurement record
-lives only in the managed skill `gomoku-az-engine` once `docs/` is gone —
-keep it current.
+## 常见坑
+- 正则删 `#`/`//` 误伤字符串与 URL；必须用 tokenize/parser。
+- 判断 docstring 时加 `len(body) == 1` 导致大量类/函数内 docstring 漏删。
+- 忽略换行符导致整文件重写，审查困难。
+- 删除文档前，确认有价值的设计/测量记录已被迁移到仓库外或管理文档中，避免信息丢失。

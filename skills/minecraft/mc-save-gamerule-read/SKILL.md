@@ -1,23 +1,24 @@
 ---
 name: mc-save-gamerule-read
-description: "Read-only parse of Minecraft saves/level.dat gamerules and world info (gzip NBT, no full NBT parser) on this HMCL box"
-x-omp-provenance:
-  generator: manage_skill
-  created: 2026-12-09T09:34:10.012Z
-  updated: 2026-12-09T09:34:10.012Z
-  sessions:
-    - 01a25a25-a787-7220-9e12-2cbe22941c12
-  projects:
-    - D:\software\hmcl\.minecraft\versions\XPlus PerioTable based on Minecraft 26.1.2 (Fabric)
+description: 只读解析 Minecraft 存档的 level.dat，读取游戏规则、世界名称与游戏模式（命令行或 Python，不依赖完整 NBT 库）
 ---
 
-# Read Minecraft save gamerules (read-only)
+# 只读读取存档 gamerules
 
-Use when asked about a save's current gamerules/game mode and the game may be running (never write level.dat while the game runs).
+## 适用场景
+需要查询某个世界当前的 gamerule / 游戏模式 / 世界名，且游戏可能正在运行：**绝不在游戏运行时写入 level.dat**（只读安全）。
 
-1. Save dir on this box: `D:/software/hmcl/.minecraft/saves/<world>/level.dat` (gzip'd NBT).
-2. Do NOT use a general NBT parser that utf-8-decodes strictly — names can contain non-utf8 bytes (UnicodeDecodeError). Parse with `errors="replace"` or target known keys directly.
-3. GameRules is a TAG_Compound of TAG_String entries: each entry = `0x08` tag + 2-byte name length + name + 2-byte value length + value. After the FIRST entry, every subsequent entry starts with its own `0x08` tag byte — remember to skip it (common misparse bug). Compound ends with `0x00`.
-4. Working approach: gunzip whole file, `find(b"GameRules")`, assert next byte is 8, then loop entries as above.
-5. LevelName: after `find(b"LevelName")`, 2-byte length then string. GameType: after `find(b"GameType")`, 4-byte big-endian int (0 survival, 1 creative, 2 adventure, 3 hardcore).
-6. To change values: tell the user to run `/gamerule <rule> <value>` in-game (creative mode or cheats), then `/save-all flush`. Never edit level.dat directly while the game is running.
+## 定位存档
+- 启动器若启用版本隔离，活动存档在 `<实例目录>/saves/<world>/level.dat`，而不是 `.minecraft/saves`。
+- 用 `stat` / 文件修改时间确认哪个是活存档（运行中的文件时间戳为秒级新）。
+
+## 解析要点
+- `level.dat` 是 gzip 压缩的无名根 TAG_Compound。不要用会严格 utf-8 解码的通用 NBT 解析器——部分字段名含非 utf-8 字节，会抛 `UnicodeDecodeError`；用 `errors="replace"` 或直接按已知键定位字节。
+- `GameRules` 是 TAG_Compound，子项为 TAG_String：每项 = `0x08` 标签 + 2 字节名称长度 + 名称 + 2 字节值长度 + 值。**首项之后每项仍带自己的 `0x08` 标签字节，必须跳过**（常见错位 bug）。Compound 以 `0x00` 结束。
+- 实用做法：整文件 gunzip，`find(b"GameRules")`，断言下一字节为 `0x08`，再按上述格式循环解析，直到 `0x00`。
+- `LevelName`：`find(b"LevelName")` 后 2 字节长度 + 字符串。
+- `GameType`：`find(b"GameType")` 后 4 字节大端整数（0 生存、1 创造、2 冒险、3 硬核）。
+
+## 修改规则
+- 不要直接编辑 `level.dat`。让用户进入世界执行 `/gamerule <rule> <value>`（需作弊/创造或权限），再 `/save-all flush`。
+- 若用户报告 `Unknown command`，多为权限不足导致命令树被裁剪，见 `minecraft-hot-save-backup` 的 OWNER 权限门槛说明。

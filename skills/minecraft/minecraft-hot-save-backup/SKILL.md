@@ -1,60 +1,31 @@
 ---
 name: minecraft-hot-save-backup
-description: "Back up a live Minecraft (HMCL/Fabric) world on this Windows box: find the version-isolated save, robocopy it, handle session.lock, and know when /save-off & /save-all are unavailable (COMMANDS_OWNER gate)"
-x-omp-provenance:
-  generator: manage_skill
-  created: 2026-12-09T09:36:59.173Z
-  updated: 2026-12-09T09:40:48.418Z
-  sessions:
-    - 01a25a28-a193-76ec-a6c2-72a04203bc9f
-  projects:
-    - D:\software\hmcl\.minecraft\versions\XPlus PerioTable based on Minecraft 26.1.2 (Fabric)
+description: 热备份正在运行的 Minecraft 世界：定位版本隔离下的真实存档、robocopy/tar 复制、处理 session.lock 与 /save-off /save-all 的权限门槛
 ---
 
-# Live Minecraft world backup (HMCL / Fabric, Windows)
+# 运行中世界热备份
 
-## Locate the real save
-HMCL version isolation means the active world is under the **version folder**, not `.minecraft/saves`:
+## 定位真实存档
+- 启用版本隔离的启动器（HMCL 等，按实际启动器确认）中，活动存档在 `<实例目录>/saves/<world>`，而非全局 `.minecraft/saves`。
+- 用 `stat` 比较 `level.dat` 修改时间确认：活存档是秒级新、体积通常更大；不要备份陈旧的同名副本。
 
+## 复制命令
+Windows 原生 robocopy，先加 `/L` 预演：
 ```
-D:\software\hmcl\.minecraft\versions\<instance>\saves\<world>
+robocopy "<saves>/<world>" "<backup>/<yyyyMMdd-HHmm>/<world>" /E /R:2 /W:1 /NP /NFL /NDL
 ```
+- `session.lock` 被占用跳过是预期行为，保留跳过即可。
+- 以退出码 0 和“失败 0”行作为成功依据；同样命令重跑一次可收敛为全跳过。
+- 用 `diff -rq src dst` 校验：只应有 `session.lock` 和复制期间被游戏改写的 region 文件不同。
+- 单文件备选：`tar -a -c -f out.zip -C "<saves 父目录>" "<world>"`（Windows 自带 bsdtar）。
 
-Confirm with mtime — the live one is seconds old:
+## 权限门槛：/save-off 与 /save-all 是 OWNER 级
+- 现代版本中 `save-all`（含 `flush`）、`save-off`、`save-on` 都注册在 `Commands.LEVEL_OWNERS`（op 4 级 / `COMMANDS_OWNER`）。
+- 权限不足时客户端命令树被裁剪，游戏提示 `未知命令 / Unknown command` 而非权限错误——**不要误判为命令被移除**，可解包游戏 jar 用 `javap` 查 `SaveAllCommand`/`SaveOffCommand`/`SaveOnCommand` 的注册级别。
+- `ops.json` 列出 4 级玩家；`/save-all flush` 与 `/save-off` 同一门槛。不确认权限就不要给出 `/save-off`→复制→`/save-on` 流程。
 
-```
-stat -c '%y %n' ".minecraft/saves/X/level.dat" ".minecraft/versions/<instance>/saves/X/level.dat"
-```
+## 两种可行流程
+1. **仅房主**：`Esc` → 对局域网开放 → 允许作弊 → 发布（主机获临时 4 级），然后 `/save-off` → `/save-all flush` → robocopy → `/save-on`。
+2. **任意玩家**：打开 `Esc` 暂停菜单（单机暂停 ticking，不再写 region；不要点“对局域网开放”），或退回标题界面，再执行 robocopy。无需权限即可得到冷快照。
 
-On this box the stale copy was `新的世界` at `.minecraft/saves` (2025-04, 2.9 MB) vs the live one in the instance folder (1.3 GB). Never back up the stale one.
-
-## Backup command (no extra tools needed)
-Windows-native robocopy; dry-run first with `/L`.
-
-```
-robocopy "D:\software\hmcl\.minecraft\versions\<instance>\saves\<world>" "D:\minecraft-backups\<yyyyMMdd-HHmm>\<world>" /E /R:2 /W:1 /NP /NFL /NDL
-```
-
-- 1.3 GB / 857 files copies in ~5 s on SSD.
-- `session.lock` is expected to be skipped (locked) — correct, keep it skipped.
-- Exit code 0 and the "文件/字节 失败 0" row are the proof; re-run the same command to converge (it becomes all-skip).
-- Verify with `diff -rq src dst`: only `session.lock` plus region files the game rewrote mid-copy should differ.
-- Single archive alternative: `tar -a -c -f out.zip -C "<saves parent>" "<world>"` (no 7z on this box).
-
-## Permission gate: /save-off and /save-all are OWNER-only
-In modern versions (`net.minecraft.server.commands.*`) all three of `save-all` (incl. `flush`), `save-off`, `save-on` are registered with `Commands.LEVEL_OWNERS` = `Permissions.COMMANDS_OWNER` (op level 4).
-
-If the player is below that level the **client's command tree is pruned**, so the game reports `未知命令 / Unknown command` — not a permission error. Do not conclude the command was removed; check the jar instead:
-
-```
-unzip -l "<instance>.jar" | grep -E 'SaveAllCommand|SaveOffCommand|SaveOnCommand'
-javap -p -c net/minecraft/server/commands/SaveOffCommand.class   # shows LEVEL_OWNERS
-```
-
-`ops.json` in the game dir lists who is level 4. `/save-all flush` fails for the same reason as `/save-off` — do not hand out a `/save-off` → copy → `/save-on` recipe without checking that level.
-
-## Two workable recipes
-1. Owner only: raise permission via `Esc` → **对局域网开放 / Open to LAN** → 允许作弊 on → publish (host becomes level 4 for that session), then `/save-off` → `/save-all flush` → robocopy → `/save-on`.
-2. Anyone: open the `Esc` pause menu (singleplayer stops ticking and stops writing region files; don't publish to LAN) or quit to the title screen, then run the robocopy. Cold-equivalent snapshot, no permissions needed.
-
-Typing `/save-all flush` is also fine as a courtesy, but it is the owner path, not a fix for the permission gate.
+`/save-all flush` 可作为礼节性操作，但它属房主路径，不能解决权限门槛。
