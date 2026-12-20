@@ -62,4 +62,4 @@ agents 安装：把 `agents/*.md` 复制到 `~/.omp/agent/agents/`（或项目 `
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MITNC-1.0 — see [LICENSE](LICENSE).
